@@ -1,28 +1,108 @@
 import Foundation
 import LOFTCore
 import Security
+import Synchronization
 
 public enum KeychainError: Error, Sendable, Equatable {
     case randomGenerationFailed
     case unexpectedStatus(OSStatus)
     case itemNotFound
     case malformedItem
+    /// A re-seal removed the old item but could not write it back.
+    case resealFailed
 }
 
 /// The narrow keychain surface LOFT needs. Swappable so tests never touch the real keychain.
+/// `seal` names the build that wrote an item; it is stored as a plain attribute, never as a secret.
 public protocol KeychainAccessing: Sendable {
-    func add(service: String, account: String, secret: Data) throws(KeychainError)
+    func add(service: String, account: String, secret: Data, seal: String?) throws(KeychainError)
     func copy(service: String, account: String) throws(KeychainError) -> Data
     func exists(service: String, account: String) -> Bool
     func delete(service: String, account: String) throws(KeychainError)
+    /// Reads only the item's attributes, which never raises a keychain prompt.
+    func seal(service: String, account: String) -> String?
+}
+
+extension KeychainAccessing {
+    public func add(service: String, account: String, secret: Data) throws(KeychainError) {
+        try add(service: service, account: account, secret: secret, seal: BuildSeal.current)
+    }
+}
+
+/// Identifies the running binary. An ad-hoc signature changes with every build, and the keychain trusts
+/// the binary that created an item, so an item sealed by another build may prompt on every read.
+public enum BuildSeal {
+    public static let current: String = codeDirectoryHash() ?? executableFingerprint()
+
+    private static func codeDirectoryHash() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, [], &information) == errSecSuccess,
+              let details = information as? [String: Any],
+              let unique = details[kSecCodeInfoUnique as String] as? Data, !unique.isEmpty else { return nil }
+        return "cdhash:" + unique.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func executableFingerprint() -> String {
+        let executable = Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0])
+        let attributes = try? FileManager.default.attributesOfItem(atPath: executable.path(percentEncoded: false))
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        return "file:\(size):\(Int64(modified))"
+    }
+}
+
+/// Re-writes a keychain item the first time it is read by a build other than the one that wrote it, so
+/// the item then belongs to the running binary: one "Allow" ends the prompts for this build, the
+/// `config-secret` helper included. Remembers what it already handled for the rest of the launch.
+public final class KeychainResealer: Sendable {
+    public static let shared = KeychainResealer()
+
+    private let build: String
+    private let handled = Mutex<Set<String>>([])
+
+    public init(build: String = BuildSeal.current) {
+        self.build = build
+    }
+
+    /// `secret` must be the item's current value, just read. On failure the item is left absent rather
+    /// than half-written, and the error says so; the caller still holds the value it read.
+    public func resealIfNeeded(_ keychain: any KeychainAccessing, service: String, account: String, secret: Data) throws(KeychainError) {
+        let key = "\(service)\u{1F}\(account)"
+        guard !handled.withLock({ $0.contains(key) }) else { return }
+        if keychain.seal(service: service, account: account) != build {
+            try keychain.delete(service: service, account: account)
+            guard writeBack(keychain, service: service, account: account, secret: secret) else { throw .resealFailed }
+        }
+        handled.withLock { _ = $0.insert(key) }
+    }
+
+    /// Tries twice. A duplicate means another LOFT process re-sealed the same item in the meantime.
+    private func writeBack(_ keychain: any KeychainAccessing, service: String, account: String, secret: Data) -> Bool {
+        for _ in 0..<2 {
+            do {
+                try keychain.add(service: service, account: account, secret: secret, seal: build)
+                return true
+            } catch .unexpectedStatus(errSecDuplicateItem) {
+                return true
+            } catch {
+                continue
+            }
+        }
+        return false
+    }
 }
 
 public struct SystemKeychain: KeychainAccessing {
     public init() {}
 
-    public func add(service: String, account: String, secret: Data) throws(KeychainError) {
+    public func add(service: String, account: String, secret: Data, seal: String?) throws(KeychainError) {
         var attributes = baseQuery(service: service, account: account)
         attributes[kSecValueData as String] = secret
+        if let seal { attributes[kSecAttrGeneric as String] = Data(seal.utf8) }
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         attributes[kSecAttrLabel as String] = service == AccountPassword.keychainService
             ? "LOFT account password"
@@ -55,6 +135,17 @@ public struct SystemKeychain: KeychainAccessing {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw .unexpectedStatus(status) }
     }
 
+    public func seal(service: String, account: String) -> String? {
+        var query = baseQuery(service: service, account: account)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let attributes = result as? [String: Any],
+              let seal = attributes[kSecAttrGeneric as String] as? Data else { return nil }
+        return String(decoding: seal, as: UTF8.self)
+    }
+
     private func baseQuery(service: String, account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
@@ -70,7 +161,7 @@ public enum ConfigSecret {
     public static let randomByteCount = 48
 
     /// URL-safe base64 of fresh random bytes. The value never leaves keychain, helper stdout and rclone.
-    static func generate() throws(KeychainError) -> Data {
+    public static func generate() throws(KeychainError) -> Data {
         var bytes = [UInt8](repeating: 0, count: randomByteCount)
         defer { for index in bytes.indices { bytes[index] = 0 } }
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
@@ -94,15 +185,18 @@ public struct KeychainCredentialStore: CredentialStore {
     private let keychain: any KeychainAccessing
     private let service: String
     private let accountService: String
+    private let resealer: KeychainResealer
 
     public init(
         keychain: any KeychainAccessing = SystemKeychain(),
         service: String = ConfigSecret.keychainService,
-        accountService: String = AccountPassword.keychainService
+        accountService: String = AccountPassword.keychainService,
+        resealer: KeychainResealer = .shared
     ) {
         self.keychain = keychain
         self.service = service
         self.accountService = accountService
+        self.resealer = resealer
     }
 
     public func hasConfigSecret(for profile: ProfileID) async -> Bool {
@@ -131,13 +225,20 @@ public struct KeychainCredentialStore: CredentialStore {
         try keychain.delete(service: service, account: profile.rawValue)
     }
 
+    /// Replaces the secret with a fresh one owned by the running build. Only for a disk whose encrypted
+    /// config can no longer be unlocked and is about to be rebuilt from its profile and the account pool.
+    public func regenerateConfigSecret(for profile: ProfileID) async throws {
+        try keychain.delete(service: service, account: profile.rawValue)
+        try keychain.add(service: service, account: profile.rawValue, secret: ConfigSecret.generate())
+    }
+
     // MARK: - Account vault
 
     public func hasPassword(for account: AccountID) -> Bool {
         keychain.exists(service: accountService, account: account.rawValue)
     }
 
-    /// Replaces any stored password. `password` is wiped before returning, success or not.
+    /// Replaces any stored password, sealed by the running build. `password` is wiped before returning, success or not.
     public func savePassword(_ password: inout [UInt8], for account: AccountID) throws(KeychainError) {
         var secret = Data(password)
         defer {
@@ -149,9 +250,12 @@ public struct KeychainCredentialStore: CredentialStore {
         try keychain.add(service: accountService, account: account.rawValue, secret: secret)
     }
 
+    /// A password last written by another build is re-sealed on the way, so the next read is silent.
+    /// A failed re-seal does not fail the login: the password just read is still returned.
     public func login(for account: StoredAccount) throws(KeychainError) -> NASLogin {
         var secret = try keychain.copy(service: accountService, account: account.id.rawValue)
         defer { secret.resetBytes(in: secret.startIndex..<secret.endIndex) }
+        try? resealer.resealIfNeeded(keychain, service: accountService, account: account.id.rawValue, secret: secret)
         return NASLogin(username: account.username, password: Array(secret))
     }
 
@@ -170,17 +274,23 @@ public struct ConfigSecretHelper: Sendable {
 
     private let keychain: any KeychainAccessing
     private let service: String
+    private let resealer: KeychainResealer
 
-    public init(keychain: any KeychainAccessing = SystemKeychain(), service: String = ConfigSecret.keychainService) {
+    public init(
+        keychain: any KeychainAccessing = SystemKeychain(),
+        service: String = ConfigSecret.keychainService,
+        resealer: KeychainResealer = .shared
+    ) {
         self.keychain = keychain
         self.service = service
+        self.resealer = resealer
     }
 
     public static func isHelperInvocation(_ arguments: [String]) -> Bool {
         arguments.dropFirst().first == ConfigSecretCommand.helperVerb
     }
 
-    /// Writes the secret to `output` only. Failures write a fixed phrase to `errorOutput`, never the value.
+    /// Writes the secret to `output` only, re-sealing it first when another build wrote it. Failures write a fixed phrase to `errorOutput`, never the value.
     public func run(arguments: [String], output: FileHandle = .standardOutput, errorOutput: FileHandle = .standardError) -> ExitCode {
         let helperArguments = Array(arguments.dropFirst())
         guard helperArguments.count == 2, helperArguments[0] == ConfigSecretCommand.helperVerb,
@@ -193,6 +303,7 @@ public struct ConfigSecretHelper: Sendable {
             return .unavailable
         }
         defer { secret.resetBytes(in: secret.startIndex..<secret.endIndex) }
+        try? resealer.resealIfNeeded(keychain, service: service, account: profileID.rawValue, secret: secret)
         output.write(secret)
         output.write(Data("\n".utf8))
         return .success

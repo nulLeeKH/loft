@@ -121,7 +121,7 @@ final class LOFTViewModelSaveTests {
             credentials: credentials,
             rcloneLocator: locator,
             secretHelper: helper,
-            routeProber: RouteTester(rcloneLocator: locator, secretHelper: helper)
+            routeProber: RouteTester(rcloneLocator: locator)
         )
     }
 
@@ -193,17 +193,26 @@ enum VendoredRcloneBinary {
 final class TestKeychain: KeychainAccessing, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
+    private var seals: [String: String] = [:]
+    private var reads: [String: Int] = [:]
+    private var failingAdds = 0
 
-    func add(service: String, account: String, secret: Data) throws(KeychainError) {
+    func add(service: String, account: String, secret: Data, seal: String?) throws(KeychainError) {
         lock.lock()
         defer { lock.unlock() }
+        if failingAdds > 0 {
+            failingAdds -= 1
+            throw .unexpectedStatus(errSecIO)
+        }
         guard items["\(service)/\(account)"] == nil else { throw .unexpectedStatus(errSecDuplicateItem) }
         items["\(service)/\(account)"] = secret
+        seals["\(service)/\(account)"] = seal
     }
 
     func copy(service: String, account: String) throws(KeychainError) -> Data {
         lock.lock()
         defer { lock.unlock() }
+        reads[service, default: 0] += 1
         guard let secret = items["\(service)/\(account)"] else { throw .itemNotFound }
         return secret
     }
@@ -213,6 +222,29 @@ final class TestKeychain: KeychainAccessing, @unchecked Sendable {
     }
 
     func delete(service: String, account: String) throws(KeychainError) {
-        lock.withLock { items["\(service)/\(account)"] = nil }
+        lock.withLock {
+            items["\(service)/\(account)"] = nil
+            seals["\(service)/\(account)"] = nil
+        }
+    }
+
+    func seal(service: String, account: String) -> String? {
+        lock.withLock { seals["\(service)/\(account)"] }
+    }
+
+    /// Stands in for an item written by another build.
+    func plant(service: String, account: String, secret: Data, seal: String?) {
+        lock.withLock {
+            items["\(service)/\(account)"] = secret
+            seals["\(service)/\(account)"] = seal
+        }
+    }
+
+    func failNextAdds(_ count: Int) {
+        lock.withLock { failingAdds = count }
+    }
+
+    func copies(service: String) -> Int {
+        lock.withLock { reads[service, default: 0] }
     }
 }

@@ -79,7 +79,7 @@ struct LOFTMenuContent: View {
     private func openSettings(_ target: SettingsTarget) {
         actions.requestSettings(target)
         openWindow(id: SetupWindowView.windowID)
-        NSApp.activate()
+        SettingsWindowFocus.bringForward()
     }
 
     private func modeBinding(for disk: DiskPresentation) -> Binding<ModePreference> {

@@ -42,7 +42,8 @@ final class UpdateController {
             mode: mode,
             currentVersion: services.currentVersion.description,
             knownManifest: knownManifest,
-            notice: notice
+            notice: notice,
+            canInstallInPlace: services.canInstallInPlace
         )
     }
 

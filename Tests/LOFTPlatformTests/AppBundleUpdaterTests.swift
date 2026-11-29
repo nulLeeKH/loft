@@ -22,7 +22,7 @@ import Testing
             try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
             installedApp = applications.appending(path: "LOFT.app", directoryHint: .isDirectory)
-            try Self.makeBundle(at: installedApp, version: "0.1.0", marker: "old")
+            try Self.makeBundle(at: installedApp, version: "0.1.1", marker: "old")
         }
 
         static func makeBundle(
@@ -48,9 +48,21 @@ import Testing
             try plist.write(to: contents.appending(path: "Info.plist"))
         }
 
-        func archive(version: String = "0.2.0", marker: String = "new", identifier: String = AppBundleUpdater.bundleIdentifier, includeRclone: Bool = true, extraTopLevelFile: Bool = false) throws -> Data {
+        func archive(
+            version: String = "0.2.0",
+            marker: String = "new",
+            identifier: String = AppBundleUpdater.bundleIdentifier,
+            includeRclone: Bool = true,
+            extraTopLevelFile: Bool = false,
+            symlinks: [(path: String, target: String)] = []
+        ) throws -> Data {
             let source = temporary.child("source-\(UUID().uuidString.prefix(6))")
             try Self.makeBundle(at: source.appending(path: "LOFT.app"), version: version, marker: marker, identifier: identifier, includeRclone: includeRclone)
+            for link in symlinks {
+                let location = source.appending(path: "LOFT.app").appending(path: link.path)
+                try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createSymbolicLink(atPath: location.path(percentEncoded: false), withDestinationPath: link.target)
+            }
             var entries = ["LOFT.app"]
             if extraTopLevelFile {
                 try Data("x".utf8).write(to: source.appending(path: "stray.txt"))
@@ -129,6 +141,61 @@ import Testing
             try await updater.stageUpdate(manifest: UpdateSample.manifest(archive: genuine))
         }
         #expect(fixture.stagingEntries.isEmpty)
+    }
+
+    @Test(arguments: [
+        [(path: "Contents/Resources/escape", target: "../../../outside")],
+        [(path: "Contents/Resources/absolute", target: "/etc")],
+        [(path: "Contents/Resources/hop", target: "../MacOS/jump"), (path: "Contents/MacOS/jump", target: "../../..")],
+        [(path: "Contents/Resources/loop-a", target: "loop-b"), (path: "Contents/Resources/loop-b", target: "loop-a")],
+    ])
+    func rejectsSymlinksThatLeaveTheBundle(links: [(path: String, target: String)]) async throws {
+        let fixture = try Fixture()
+        let archive = try fixture.archive(symlinks: links)
+        let (updater, _) = fixture.updater(serving: archive)
+        await #expect(throws: UpdateFailure.bundleInvalid) {
+            try await updater.stageUpdate(manifest: UpdateSample.manifest(archive: archive))
+        }
+        #expect(fixture.stagingEntries.isEmpty)
+        #expect(fixture.installedMarker.contains("old"))
+    }
+
+    @Test func acceptsSymlinksThatStayInsideTheBundle() async throws {
+        let fixture = try Fixture()
+        let archive = try fixture.archive(symlinks: [
+            (path: "Contents/Frameworks/Kit.framework/Versions/Current", target: "A"),
+            (path: "Contents/Frameworks/Kit.framework/Kit", target: "Versions/Current/Kit"),
+            (path: "Contents/Resources/helper", target: "../Helpers/rclone"),
+        ])
+        let (updater, _) = fixture.updater(serving: archive)
+        let staged = try await updater.stageUpdate(manifest: UpdateSample.manifest(archive: archive))
+        #expect(AppBundleUpdater.symlinksStayInside(staged.appBundle))
+        updater.discard(staged)
+    }
+
+    @Test func aWritableBundleCanBeUpdatedInPlace() throws {
+        let fixture = try Fixture()
+        #expect(AppBundleUpdater.canInstallInPlace(at: fixture.installedApp))
+    }
+
+    @Test func aBundleInAFolderItCannotWriteToCannotBeUpdatedInPlace() throws {
+        let fixture = try Fixture()
+        let applications = fixture.installedApp.deletingLastPathComponent().path(percentEncoded: false)
+        chmod(applications, 0o555)
+        defer { chmod(applications, 0o755) }
+        #expect(!AppBundleUpdater.canInstallInPlace(at: fixture.installedApp))
+    }
+
+    @Test func aBundleOnAReadOnlyVolumeCannotBeUpdatedInPlace() throws {
+        let systemApp = URL(filePath: "/System/Applications/Calculator.app", directoryHint: .isDirectory)
+        try #require(FileManager.default.fileExists(atPath: systemApp.path(percentEncoded: false)))
+        #expect(!AppBundleUpdater.canInstallInPlace(at: systemApp))
+    }
+
+    @Test func somethingThatIsNotAnAppBundleCannotBeUpdatedInPlace() throws {
+        let fixture = try Fixture()
+        #expect(!AppBundleUpdater.canInstallInPlace(at: fixture.installedApp.deletingLastPathComponent()))
+        #expect(!AppBundleUpdater.canInstallInPlace(at: fixture.temporary.child("Missing.app")))
     }
 
     @Test func rejectsBundlesThatAreNotWhatTheManifestPromised() async throws {

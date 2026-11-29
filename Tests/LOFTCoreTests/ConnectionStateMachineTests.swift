@@ -241,7 +241,7 @@ struct ConnectionStateMachineTests {
         #expect(await harness.snapshot.retry.attempt == 0)
     }
 
-    @Test func A9_sixFailedRetriesExhaustRecovery() async {
+    @Test func A9_fiveFailedRetriesExhaustRecovery() async {
         let harness = Harness(profile: Fixture.profile(mode: .smbOnly))
         await harness.connectOverSMB()
         let callsBefore = harness.engine.calls.count
@@ -255,10 +255,10 @@ struct ConnectionStateMachineTests {
 
         let exhausted = AttentionReason.retriesExhausted(lastFailure: .unreachable)
         #expect(await harness.waitFor { $0.state == .needsAttention(exhausted) })
-        #expect(harness.callsAfter(callsBefore) == Array(repeating: .probe(.smb), count: 6))
+        #expect(harness.callsAfter(callsBefore) == Array(repeating: .probe(.smb), count: 5))
 
         harness.clock.advance(by: .seconds(3_600))
         await letBackgroundTasksRun()
-        #expect(harness.callsAfter(callsBefore).count == 6)
+        #expect(harness.callsAfter(callsBefore).count == 5)
     }
 }

@@ -39,8 +39,9 @@ struct RetryPolicyTests {
         }
     }
 
-    @Test func allowsExactlySixRetriesPerIncident() {
-        #expect((0..<6).allSatisfy(policy.allowsRetry(afterAttempts:)))
+    @Test func allowsExactlyFiveRetriesPerIncident() {
+        #expect((0..<5).allSatisfy(policy.allowsRetry(afterAttempts:)))
+        #expect(!policy.allowsRetry(afterAttempts: 5))
         #expect(!policy.allowsRetry(afterAttempts: 6))
         #expect(!policy.allowsRetry(afterAttempts: 7))
     }

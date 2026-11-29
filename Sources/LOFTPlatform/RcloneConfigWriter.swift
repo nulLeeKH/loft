@@ -52,6 +52,8 @@ public enum ConfigWriterError: Error, Sendable, Equatable {
     case cannotCreateConfigFile
     case encryptionFailed(EncryptionFailure)
     case encryptionMarkerMissing
+    /// The encrypted config exists but the secret rclone was given does not open it.
+    case configLocked
     case controlDaemonUnavailable
     case controlDaemonAlreadyRunning
     case remoteRejected
@@ -110,10 +112,11 @@ public struct RcloneConfigWriter: Sendable {
 
         try await ensureEncryptedConfig()
         let daemon = try await startControlDaemon()
+        let client = configClient()
+        try await ensureUnlocked(daemon, using: client)
         var body = RemoteRequestBody.make(route: route, login: login)
         defer { body.resetBytes(in: body.startIndex..<body.endIndex) }
 
-        let client = configClient()
         let accepted = (try? await client.call(.configCreate, body: body)) != nil
         await stop(daemon, using: client)
 
@@ -135,6 +138,7 @@ public struct RcloneConfigWriter: Sendable {
 
         let daemon = try await startControlDaemon()
         let client = configClient()
+        try await ensureUnlocked(daemon, using: client)
         var allDeleted = true
         for route in routes {
             let body = RemoteRequestBody.name(route.remoteName)
@@ -161,6 +165,14 @@ public struct RcloneConfigWriter: Sendable {
             throw .remoteRejected
         }
         return ((decoded["remotes"] as? [String]) ?? []).sorted()
+    }
+
+    /// rclone reads the config lazily, so a wrong secret only shows once the config is first read.
+    /// Listing the remotes reads it without changing anything.
+    private func ensureUnlocked(_ daemon: ChildProcess, using client: RcloneRCClient) async throws(ConfigWriterError) {
+        guard (try? await client.call(.configListRemotes)) == nil else { return }
+        await stop(daemon, using: client)
+        throw .configLocked
     }
 
     private func configClient() -> RcloneRCClient {

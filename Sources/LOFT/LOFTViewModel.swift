@@ -30,6 +30,7 @@ final class LOFTViewModel: UpdateDiskGate {
     @ObservationIgnored private var snapshotObservations: [ProfileID: Task<Void, Never>] = [:]
     @ObservationIgnored private var sleepWakeObservation: Task<Void, Never>?
     @ObservationIgnored private var hasLaunched = false
+    @ObservationIgnored private var recoveredConfigs: Set<ProfileID> = []
 
     init(composition: AppComposition, defaults: UserDefaults = .standard) {
         self.composition = composition
@@ -275,8 +276,8 @@ final class LOFTViewModel: UpdateDiskGate {
 
     // MARK: - Setup: route tests
 
-    /// Probes one route of the unsaved draft in a throwaway config. A disk that was never saved gets its
-    /// keychain config secret first; an existing secret is kept, so the disk's real config stays readable.
+    /// Probes one route of the unsaved draft in a throwaway config locked with a one-time passphrase.
+    /// The disk's keychain config secret is neither read nor created, so a test never raises its prompt.
     func testRoute(_ id: RouteID, in draft: DiskDraft) async {
         guard let ticket = routeTests.begin(id) else { return }
         let status = await routeTestStatus(id, in: draft)
@@ -297,15 +298,10 @@ final class LOFTViewModel: UpdateDiskGate {
             return .failed("“\(setupState.accountLabel(route.accountID))” has no password.")
         }
         let owner = draft.existingID ?? DiskDraft.profileID(for: draft.volumeName, avoiding: Set(disks.map(\.id)))
-        do {
-            try await composition.credentials.createConfigSecret(for: owner)
-        } catch {
-            return .failed("Couldn’t create the config password in the keychain.")
-        }
         guard var login = try? composition.credentials.login(for: account) else {
             return .failed("Couldn’t read the account password.")
         }
-        let result = await composition.routeProber.test(route, folder: absorbed.normalizedFolder, secretOwner: owner, login: &login)
+        let result = await composition.routeProber.test(route, folder: absorbed.normalizedFolder, profileID: owner, login: &login)
         return StatusText.routeTest(result, route.mountProtocol)
     }
 
@@ -546,32 +542,95 @@ final class LOFTViewModel: UpdateDiskGate {
         } catch {
             return PersistFailure(message: "Couldn’t create the config password in the keychain.", isProfileStored: true)
         }
-        if let failure = await writeConfig(profile, using: writer, writing: routes, removing: removed) {
-            return PersistFailure(message: failure, isProfileStored: true)
+        guard let failure = await writeConfig(profile, using: writer, writing: routes, removing: removed) else { return nil }
+        guard failure.mayBeUnreadableConfig, let writer else {
+            return PersistFailure(message: failure.message, isProfileStored: true)
+        }
+        if let rebuildFailure = await rebuildConfig(profile, using: writer) {
+            return PersistFailure(message: rebuildFailure, isProfileStored: true)
         }
         return nil
     }
 
-    private func writeConfig(_ profile: NASProfile, using writer: RcloneConfigWriter?, writing routes: [RouteConfig], removing removed: [RouteID]) async -> String? {
+    /// Why writing `rclone.conf` stopped. An unlock failure usually means the keychain no longer lets
+    /// this build read the secret the config was encrypted with, so the config can be rebuilt.
+    private struct ConfigWriteFailure {
+        var message: String
+        var mayBeUnreadableConfig = false
+    }
+
+    private func writeConfig(_ profile: NASProfile, using writer: RcloneConfigWriter?, writing routes: [RouteConfig], removing removed: [RouteID]) async -> ConfigWriteFailure? {
         guard let writer else { return nil }
         do {
             try await writer.deleteRemotes(for: removed)
         } catch {
-            return "Couldn’t remove the deleted route from the connection details: \(Self.message(for: error))"
+            return ConfigWriteFailure(
+                message: "Couldn’t remove the deleted route from the connection details: \(Self.message(for: error))",
+                mayBeUnreadableConfig: Self.mayBeUnreadableConfig(error)
+            )
         }
         for route in routes {
             let routeName = StatusText.routeName(route.id, in: profile.routes)
             guard let account = accounts.first(where: { $0.id == route.accountID }),
                   var login = try? composition.credentials.login(for: account) else {
-                return "\(routeName): couldn’t read the account password."
+                return ConfigWriteFailure(message: "\(routeName): couldn’t read the account password.")
             }
             do {
                 try await writer.write(route, profile: profile, login: &login)
             } catch {
-                return "\(routeName): couldn’t save connection details: \(Self.message(for: error))"
+                return ConfigWriteFailure(
+                    message: "\(routeName): couldn’t save connection details: \(Self.message(for: error))",
+                    mayBeUnreadableConfig: Self.mayBeUnreadableConfig(error)
+                )
             }
         }
         return nil
+    }
+
+    static func mayBeUnreadableConfig(_ error: ConfigWriterError) -> Bool {
+        switch error {
+        case .encryptionFailed, .configLocked: true
+        case .layout, .cannotCreateConfigFile, .encryptionMarkerMissing, .controlDaemonUnavailable, .controlDaemonAlreadyRunning, .remoteRejected: false
+        }
+    }
+
+    /// Recreates a disconnected disk's encrypted `rclone.conf` from its stored profile and the account
+    /// pool under a fresh config secret owned by the running build. Nothing in the old config is lost:
+    /// every value it held comes from `profiles.json` and the keychain. Refused unless every route's
+    /// account has a password, so a rebuild can never leave a disk with fewer routes than it had.
+    private func rebuildConfig(_ profile: NASProfile, using writer: RcloneConfigWriter) async -> String? {
+        if let missing = profile.routes.first(where: { !accountsWithPassword.contains($0.accountID) }) {
+            return "Couldn’t unlock the connection details, and “\(setupState.accountLabel(missing.accountID))” has no password to rebuild them. Add one in the Accounts tab."
+        }
+        setupFeedback = SetupFeedback(text: "Rebuilding connection details…", isError: false)
+        let configFile = composition.paths.profile(profile.id).rcloneConfig
+        if FileManager.default.fileExists(atPath: configFile.path(percentEncoded: false)) {
+            guard (try? FileManager.default.removeItem(at: configFile)) != nil else { return "Couldn’t replace the locked config file." }
+        }
+        do {
+            try await composition.credentials.regenerateConfigSecret(for: profile.id)
+        } catch {
+            return "Couldn’t create the config password in the keychain."
+        }
+        return await writeConfig(profile, using: writer, writing: profile.routes, removing: []).map(\.message)
+    }
+
+    /// A disk that stops on “Couldn’t unlock config” is rebuilt once per launch, then retried.
+    private func recoverUnlockFailure(of id: ProfileID) async {
+        guard !isSaving, !recoveredConfigs.contains(id), let session = sessions[id] else { return }
+        let current = await session.machine.snapshot
+        guard !current.isMounted, current.operation == nil,
+              current.state == .needsAttention(.configUnlockFailed),
+              let writer = composition.makeConfigWriter(for: session.profile) else { return }
+        recoveredConfigs.insert(id)
+        isSaving = true
+        defer { isSaving = false }
+        if let failure = await rebuildConfig(session.profile, using: writer) {
+            setupFeedback = SetupFeedback(text: "“\(session.profile.displayName)”: \(failure)", isError: true)
+            return
+        }
+        setupFeedback = SetupFeedback(text: "Rebuilt the connection details of “\(session.profile.displayName)”.", isError: false)
+        await session.machine.send(.userRequestedRetry)
     }
 
     private func verify(_ profile: NASProfile, using engine: RcloneNFSMountEngine) async -> [(route: RouteID, result: ProbeResult)] {
@@ -617,6 +676,9 @@ final class LOFTViewModel: UpdateDiskGate {
     private func apply(_ update: Snapshot, to id: ProfileID) {
         updateDisk(id) { $0.snapshot = update }
         updates.disksChanged()
+        if update.state == .needsAttention(.configUnlockFailed), !recoveredConfigs.contains(id) {
+            Task { await recoverUnlockFailure(of: id) }
+        }
     }
 
     private func observeSleepAndWake() {
@@ -677,6 +739,7 @@ final class LOFTViewModel: UpdateDiskGate {
         case .cannotCreateConfigFile: "Couldn’t create the config file"
         case .encryptionFailed(let failure): encryptionMessage(for: failure)
         case .encryptionMarkerMissing: "rclone left the config unencrypted, so it was removed"
+        case .configLocked: "Couldn’t unlock config"
         case .controlDaemonUnavailable, .controlDaemonAlreadyRunning: "Couldn’t start the rclone control process"
         case .remoteRejected: "rclone rejected the input"
         }

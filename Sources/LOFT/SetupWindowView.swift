@@ -85,7 +85,7 @@ struct SetupWindowView: View {
     enum Layout {
         static let disksBase: CGFloat = 358
         static let noRoutes: CGFloat = 40
-        static let accountsBase: CGFloat = 136
+        static let accountsBase: CGFloat = 156
         static let perAccount: CGFloat = 46
         static let timingBase: CGFloat = 600
         static let problemBanner: CGFloat = 36
@@ -114,7 +114,14 @@ struct LiveSetupWindow: View {
 
     var body: some View {
         SetupWindowView(state: model.setupState, actions: model.setupActions(), request: model.settingsRequest)
-            .onAppear(perform: model.refreshLoginItemStatus)
+            .onAppear {
+                model.refreshLoginItemStatus()
+                SettingsWindowFocus.bringForward()
+            }
+            .onChange(of: model.isSaving) { _, isSaving in
+                if !isSaving { SettingsWindowFocus.keepForward() }
+            }
+            .onChange(of: model.routeTests) { SettingsWindowFocus.keepForward() }
     }
 }
 
@@ -159,7 +166,7 @@ private struct DisksTab: View {
         .disableAutocorrection(true)
         .disabled(state.isSaving)
         .sheet(item: $accountRequest) { request in
-            AccountEditorSheet(draft: AccountDraft(), hasStoredPassword: false) { account, password in
+            AccountEditorSheet(draft: AccountDraft(), hasStoredPassword: false, feedback: state.feedback) { account, password in
                 guard let id = await actions.saveAccount(account, password) else { return false }
                 if let index = draft.routes.firstIndex(where: { $0.id == request.route }) {
                     draft.routes[index].accountID = id
@@ -432,11 +439,16 @@ private struct AccountsTab: View {
             } header: {
                 Text("Saved Accounts")
             } footer: {
-                HStack {
-                    Button("Add Account", systemImage: "plus") { editing = EditingAccount(draft: AccountDraft()) }
-                    Spacer()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Button("Add Account", systemImage: "plus") { editing = EditingAccount(draft: AccountDraft()) }
+                        Spacer()
+                    }
+                    .buttonStyle(.borderless)
+                    Text(StatusText.keychainTip)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderless)
             }
         }
         .formStyle(.grouped)
@@ -444,7 +456,8 @@ private struct AccountsTab: View {
         .sheet(item: $editing) { item in
             AccountEditorSheet(
                 draft: item.draft,
-                hasStoredPassword: item.draft.existingID.map(state.accountsWithPassword.contains) ?? false
+                hasStoredPassword: item.draft.existingID.map(state.accountsWithPassword.contains) ?? false,
+                feedback: state.feedback
             ) { draft, password in
                 await actions.saveAccount(draft, password) != nil
             }
@@ -483,18 +496,43 @@ private struct AccountsTab: View {
     }
 }
 
-private struct AccountEditorSheet: View {
+/// Focuses the first field worth typing in, and shows a failed save inside the sheet, where it is
+/// seen, rather than only in the window behind it.
+struct AccountEditorSheet: View {
+    enum Field: Hashable {
+        case label, username, password
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var draft: AccountDraft
     @State private var password = ""
     @State private var isSaving = false
+    @State private var hasFailedSave = false
+    @FocusState private var focusedField: Field?
     let hasStoredPassword: Bool
+    let feedback: SetupFeedback?
     let onSave: @MainActor (AccountDraft, [UInt8]) async -> Bool
 
-    init(draft: AccountDraft, hasStoredPassword: Bool, onSave: @escaping @MainActor (AccountDraft, [UInt8]) async -> Bool) {
+    init(
+        draft: AccountDraft,
+        hasStoredPassword: Bool,
+        feedback: SetupFeedback? = nil,
+        onSave: @escaping @MainActor (AccountDraft, [UInt8]) async -> Bool
+    ) {
         _draft = State(initialValue: draft)
         self.hasStoredPassword = hasStoredPassword
+        self.feedback = feedback
         self.onSave = onSave
+    }
+
+    static func initialFocus(isNew: Bool, username: String) -> Field {
+        guard isNew else { return .password }
+        return username.isEmpty ? .username : .password
+    }
+
+    static func inlineError(_ feedback: SetupFeedback?, afterFailedSave hasFailedSave: Bool) -> String? {
+        guard hasFailedSave, let feedback, feedback.isError else { return nil }
+        return feedback.text
     }
 
     var body: some View {
@@ -502,13 +540,26 @@ private struct AccountEditorSheet: View {
             Form {
                 Section(draft.isNew ? "New Account" : "Edit Account") {
                     TextField("Label", text: $draft.label, prompt: Text("Defaults to username"))
+                        .focused($focusedField, equals: .label)
                     TextField("Username", text: $draft.username)
+                        .focused($focusedField, equals: .username)
                     SecureField("Password", text: $password, prompt: Text(hasStoredPassword ? "Leave blank to keep" : ""))
+                        .focused($focusedField, equals: .password)
                 }
             }
             .formStyle(.grouped)
             .disableAutocorrection(true)
+            if let error = Self.inlineError(feedback, afterFailedSave: hasFailedSave) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .accessibilityAddTraits(.isStaticText)
+            }
             HStack {
+                if isSaving { ProgressView().controlSize(.small) }
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Save", action: save)
@@ -518,16 +569,25 @@ private struct AccountEditorSheet: View {
             .padding()
         }
         .frame(width: 380)
+        .onAppear { focusedField = Self.initialFocus(isNew: draft.isNew, username: draft.username) }
+        .onDisappear { SettingsWindowFocus.keepForward() }
     }
 
     private func save() {
         let bytes = Array(password.utf8)
         password = ""
         isSaving = true
+        hasFailedSave = false
         Task {
             let saved = await onSave(draft, bytes)
             isSaving = false
-            if saved { dismiss() }
+            SettingsWindowFocus.keepForward()
+            if saved {
+                dismiss()
+            } else {
+                hasFailedSave = true
+                focusedField = draft.username.isEmpty ? .username : .password
+            }
         }
     }
 }
@@ -605,6 +665,11 @@ private struct UpdatesSection: View {
                     .truncationMode(.tail)
                     .help(updates.status)
                 Spacer(minLength: 0)
+            }
+            if let hint = updates.installLocationHint {
+                Label(hint, systemImage: "folder.badge.questionmark")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         } header: {
             Text("Updates")

@@ -44,8 +44,8 @@ struct InvariantTests {
             if timerEffects.contains(.probe(.smb)) { probes += 1 }
         }
 
-        #expect(scheduledDelays == [2, 4, 8, 16, 32, 60].map(Duration.seconds))
-        #expect(probes == 7)
+        #expect(scheduledDelays == [2, 4, 8, 16, 32].map(Duration.seconds))
+        #expect(probes == 6)
         #expect(snapshot.state == .needsAttention(.retriesExhausted(lastFailure: .unreachable)))
         let jitteredWorstCase = scheduledDelays.map { RetryPolicy.standard.jittered($0, unitJitter: 1) }
         #expect(jitteredWorstCase.allSatisfy { $0 <= .seconds(72) })

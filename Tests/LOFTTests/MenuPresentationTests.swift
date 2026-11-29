@@ -696,3 +696,24 @@ struct SettingsWindowSizeTests {
         #expect(PreviewFixtures.brokenEnvironment.hasProblem)
     }
 }
+
+@MainActor
+struct AccountSheetTests {
+    @Test func aNewAccountStartsAtTheUsernameAndAnEditAtThePassword() {
+        #expect(AccountEditorSheet.initialFocus(isNew: true, username: "") == .username)
+        #expect(AccountEditorSheet.initialFocus(isNew: false, username: "owner") == .password)
+    }
+
+    @Test func onlyAFailedSaveShowsItsErrorInsideTheSheet() {
+        let error = SetupFeedback(text: "Couldn’t save the account.", isError: true)
+        #expect(AccountEditorSheet.inlineError(error, afterFailedSave: true) == "Couldn’t save the account.")
+        #expect(AccountEditorSheet.inlineError(error, afterFailedSave: false) == nil)
+        #expect(AccountEditorSheet.inlineError(SetupFeedback(text: "Saved.", isError: false), afterFailedSave: true) == nil)
+        #expect(AccountEditorSheet.inlineError(nil, afterFailedSave: true) == nil)
+    }
+
+    @Test func theKeychainTipIsOneShortLine() {
+        #expect(StatusText.keychainTip == "After an update, choose Always Allow on macOS Keychain prompts.")
+        #expect(!StatusText.keychainTip.contains("\n"))
+    }
+}

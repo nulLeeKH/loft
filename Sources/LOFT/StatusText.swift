@@ -3,6 +3,8 @@ import LOFTCore
 /// One short line per state. Reasons carry only route kinds and counts, never hosts or accounts.
 enum StatusText {
     static let setupNeeded = "Setup Needed"
+    static let keychainTip = "After an update, choose Always Allow on macOS Keychain prompts."
+    static let moveToApplications = "Move LOFT to Applications to install updates automatically."
 
     static func headline(for snapshot: Snapshot, routes: [RouteConfig]) -> String {
         switch snapshot.state {

@@ -98,6 +98,48 @@ struct SafeReconfigurationTests {
         #expect(disk.disconnectRequests == 1)
     }
 
+    @Test func aProbeThatNeverSettlesDoesNotMakeTheDiskBusy() async {
+        let probing = Snapshot(state: .connecting, intent: .stayConnected, operation: .probing(Self.route))
+        var calledOff = probing
+        calledOff.intent = .stayDisconnected
+        let disk = ScriptedDisk([probing, calledOff])
+        #expect(await disk.gate(maximumPolls: 3).run() == .ready(wasConnected: true))
+        #expect(disk.disconnectRequests == 1)
+        #expect(disk.restoreRequests == 0)
+        #expect(disk.busyChecks == 0)
+    }
+
+    @Test func aHealthCheckInFlightIsCalledOffAtOnce() async {
+        let evaluating = Snapshot(state: .connecting, intent: .stayConnected, operation: .evaluatingHealth)
+        let disk = ScriptedDisk([evaluating])
+        #expect(await disk.gate(maximumPolls: 3).run() == .ready(wasConnected: true))
+        #expect(disk.disconnectRequests == 1)
+        #expect(disk.restoreRequests == 0)
+    }
+
+    @Test func aDiskWaitingToRetryIsStoppedSoTheRetryCannotRaceTheSave() async {
+        let backingOff = Snapshot(state: .connecting, intent: .stayConnected)
+        let disk = ScriptedDisk([backingOff, Self.offline])
+        #expect(await disk.gate().run() == .ready(wasConnected: true))
+        #expect(disk.disconnectRequests == 1)
+        #expect(disk.busyChecks == 0)
+    }
+
+    @Test func aMountUnderWayIsFollowedUntilItIsSafelyUnmountedAgain() async {
+        let mounting = Snapshot(state: .connecting, intent: .stayConnected, operation: .mounting(Self.route))
+        let disk = ScriptedDisk([mounting, mounting, Self.unmounting, Self.offline])
+        #expect(await disk.gate().run() == .ready(wasConnected: true))
+        #expect(disk.disconnectRequests == 1)
+        #expect(disk.restoreRequests == 0)
+    }
+
+    @Test func unsentChangesOfAnUnmountedDiskStillRefuse() async {
+        let awaiting = Snapshot(state: .connecting, intent: .stayConnected, pendingUploadCount: 2, operation: .probing(Self.route))
+        let disk = ScriptedDisk([awaiting])
+        #expect(await disk.gate().run() == .refused(.pendingUploads))
+        #expect(disk.disconnectRequests == 0)
+    }
+
     @Test func refusalsSayWhyInPlainWords() {
         #expect(SafeReconfiguration.refusalMessage(.openFiles, diskName: "Home") == "“Home” has files open. Close them, then save again.")
         #expect(SafeReconfiguration.refusalMessage(.pendingUploads, diskName: "Home") == "“Home” is still uploading. Save again once the upload finishes.")
@@ -150,7 +192,7 @@ struct ProbeVerdictTextTests {
 struct MinimalChromeTests {
     @Test func theFooterCarriesVersionAndCredit() {
         #expect(AppInfo.footer == "LOFT \(AppInfo.version()) · Built by BURGESS1977™")
-        #expect(AppInfo.unbundledVersion == "0.1.0")
+        #expect(AppInfo.unbundledVersion == "0.1.1")
     }
 
     @Test func noAboutPanelIsLeftInTheSources() throws {

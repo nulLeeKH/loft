@@ -1,25 +1,40 @@
 import Foundation
 import LOFTCore
 
-/// How rclone obtains the config unlock secret: LOFT re-invokes itself in helper mode.
+/// How rclone obtains the config unlock secret: LOFT re-invokes itself in helper mode, or a throwaway
+/// config reads a private one-time passphrase file that never reaches the keychain.
 public struct ConfigSecretCommand: Sendable, Equatable {
     public static let helperVerb = "config-secret"
+    static let fileReader = URL(filePath: "/bin/cat")
 
-    public var helperExecutable: URL
-    public var profileID: ProfileID
+    public var executable: URL
+    public var arguments: [String]
 
     public init(helperExecutable: URL, profileID: ProfileID) {
-        self.helperExecutable = helperExecutable
-        self.profileID = profileID
+        executable = helperExecutable
+        arguments = [Self.helperVerb, profileID.rawValue]
+    }
+
+    private init(executable: URL, arguments: [String]) {
+        self.executable = executable
+        self.arguments = arguments
+    }
+
+    public static func readingPassphrase(at file: URL) -> ConfigSecretCommand {
+        ConfigSecretCommand(executable: fileReader, arguments: [file.path(percentEncoded: false)])
     }
 
     /// rclone splits `--password-command` CSV-style, so only double quotes protect spaces.
     public var passwordCommandValue: String {
-        "\(Self.csvQuoted(helperExecutable.path(percentEncoded: false))) \(Self.helperVerb) \(profileID.rawValue)"
+        ([Self.csvQuoted(executable.path(percentEncoded: false))] + arguments.map(Self.csvQuotedIfNeeded)).joined(separator: " ")
     }
 
     public static func csvQuoted(_ field: String) -> String {
         "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
+    static func csvQuotedIfNeeded(_ field: String) -> String {
+        field.contains(where: { $0 == " " || $0 == "\"" || $0 == "," }) ? csvQuoted(field) : field
     }
 }
 

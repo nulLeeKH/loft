@@ -39,7 +39,7 @@
 
 ## Install
 
-Open `LOFT-0.1.0.dmg` and drag LOFT to Applications. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first launch. On macOS 15 or later, right-click → Open no longer gets past it: try to open LOFT once, then choose **Open Anyway** in System Settings › Privacy & Security. Alternatively, run `xattr -dr com.apple.quarantine /Applications/LOFT.app`.
+Open `LOFT-0.1.1.dmg` and drag LOFT to Applications. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first launch. On macOS 15 or later, right-click → Open no longer gets past it: try to open LOFT once, then choose **Open Anyway** in System Settings › Privacy & Security. Alternatively, run `xattr -dr com.apple.quarantine /Applications/LOFT.app`.
 
 ## Development
 

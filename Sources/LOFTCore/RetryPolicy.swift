@@ -11,7 +11,7 @@ public struct RetryPolicy: Sendable, Equatable {
     public init(
         initialDelay: Duration = .seconds(2),
         maximumDelay: Duration = .seconds(60),
-        maximumAttempts: Int = 6,
+        maximumAttempts: Int = 5,
         jitterRatio: Double = 0.2,
         drainReprobeInterval: Duration = .seconds(300),
         consecutiveFailuresBeforeSwitch: Int = 2

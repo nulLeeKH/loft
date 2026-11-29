@@ -78,6 +78,15 @@ public struct AppBundleUpdater: Sendable {
         self.stagingRoot = stagingRoot
     }
 
+    /// An in-place install swaps the bundle next to itself, so it needs a writable bundle on a writable
+    /// volume. A copy run straight from a mounted disk image or a translocated quarantine copy has neither.
+    public static func canInstallInPlace(at app: URL) -> Bool {
+        guard app.pathExtension == "app", isRealDirectory(app) else { return false }
+        var volume = statfs()
+        guard statfs(app.plainPath, &volume) == 0, volume.f_flags & UInt32(MNT_RDONLY) == 0 else { return false }
+        return access(app.deletingLastPathComponent().plainPath, W_OK) == 0 && access(app.plainPath, W_OK) == 0
+    }
+
     // MARK: - Stage
 
     public func stageUpdate(manifest: UpdateManifest) async throws(UpdateFailure) -> StagedUpdate {
@@ -186,7 +195,7 @@ public struct AppBundleUpdater: Sendable {
     /// The shape LOFT needs to run, the right identity, the promised version and a valid code signature.
     private func validateBundle(of staged: StagedUpdate) async throws(UpdateFailure) {
         let bundle = staged.appBundle
-        guard Self.isRealDirectory(bundle) else { throw .bundleInvalid }
+        guard Self.isRealDirectory(bundle), Self.symlinksStayInside(bundle) else { throw .bundleInvalid }
         for executable in Self.requiredExecutables {
             let path = bundle.appending(path: executable).plainPath
             guard Self.isRegularFile(path), FileManager.default.isExecutableFile(atPath: path) else { throw .bundleInvalid }
@@ -205,6 +214,55 @@ public struct AppBundleUpdater: Sendable {
             timeout: Self.toolTimeout
         )
         guard signature.exitCode == 0, !signature.timedOut else { throw .bundleInvalid }
+    }
+
+    /// Every symbolic link in the bundle must resolve inside it, through any chain of links, so an archive
+    /// cannot plant a link that later reads or writes outside `LOFT.app`. Absolute targets are refused outright.
+    static func symlinksStayInside(_ bundle: URL) -> Bool {
+        let root = bundle.standardizedFileURL.plainPath
+        guard let walker = FileManager.default.enumerator(atPath: root) else { return false }
+        while let relative = walker.nextObject() as? String {
+            let path = (root as NSString).appendingPathComponent(relative)
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return false }
+            guard info.st_mode & S_IFMT == S_IFLNK else { continue }
+            guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path),
+                  !target.hasPrefix("/"),
+                  resolvesInside(root: root, linkDirectory: (path as NSString).deletingLastPathComponent, target: target) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Follows the link one component at a time, splicing in the target of every nested link it meets,
+    /// and fails as soon as the path would step above the bundle or the chain grows too long.
+    private static func resolvesInside(root: String, linkDirectory: String, target: String) -> Bool {
+        let rootComponents = (root as NSString).pathComponents
+        var components = (linkDirectory as NSString).pathComponents
+        var pending = (target as NSString).pathComponents
+        var hops = 0
+        guard components.starts(with: rootComponents) else { return false }
+        while !pending.isEmpty {
+            let component = pending.removeFirst()
+            if component == "." || component == "/" || component.isEmpty { continue }
+            if component == ".." {
+                guard components.count > rootComponents.count else { return false }
+                components.removeLast()
+                continue
+            }
+            components.append(component)
+            let current = NSString.path(withComponents: components)
+            var info = stat()
+            guard lstat(current, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else { continue }
+            hops += 1
+            guard hops <= 32,
+                  let nested = try? FileManager.default.destinationOfSymbolicLink(atPath: current),
+                  !nested.hasPrefix("/") else { return false }
+            components.removeLast()
+            pending = (nested as NSString).pathComponents + pending
+        }
+        return components.starts(with: rootComponents)
     }
 
     private static func isRealDirectory(_ url: URL) -> Bool {

@@ -179,20 +179,19 @@ final class RouteTestButtonTests {
         return draft
     }
 
-    @Test func anUnsavedNewDiskGetsItsSecretAndIsProbedAsDrafted() async throws {
+    @Test func anUnsavedNewDiskIsProbedAsDraftedWithoutAnyConfigSecret() async throws {
         let model = try makeModel()
         let account = try await savedAccount(in: model)
         let draft = newDiskDraft(account: account)
         let route = draft.routes[0].id
         let owner = DiskDraft.profileID(for: "Studio")
-        #expect(await !composition.credentials.hasConfigSecret(for: owner))
 
         await model.testRoute(route, in: draft)
 
         #expect(model.setupState.routeTests.status(of: route) == .ok)
-        #expect(await composition.credentials.hasConfigSecret(for: owner))
+        #expect(await !composition.credentials.hasConfigSecret(for: owner))
         let call = try #require(prober.calls.first)
-        #expect(call.secretOwner == owner)
+        #expect(call.profileID == owner)
         #expect(call.folder == "media")
         #expect(call.username == "owner")
         #expect(call.route.endpoint == .smb(SMBEndpoint(host: "nas.local", shareRoot: "", port: 4450)))
@@ -200,17 +199,19 @@ final class RouteTestButtonTests {
         #expect(model.disks.isEmpty)
     }
 
-    @Test func anExistingSecretIsReusedNotReplaced() async throws {
+    @Test func anExistingSecretIsLeftUntouched() async throws {
         let model = try makeModel()
         let account = try await savedAccount(in: model)
         let owner = DiskDraft.profileID(for: "Studio")
         try await composition.credentials.createConfigSecret(for: owner)
         let before = try keychain.copy(service: ConfigSecret.keychainService, account: owner.rawValue)
+        let readsBefore = keychain.copies(service: ConfigSecret.keychainService)
 
         let draft = newDiskDraft(account: account)
         await model.testRoute(draft.routes[0].id, in: draft)
 
         #expect(try keychain.copy(service: ConfigSecret.keychainService, account: owner.rawValue) == before)
+        #expect(keychain.copies(service: ConfigSecret.keychainService) == readsBefore + 1)
     }
 
     @Test func showsTestingWhileTheProbeRuns() async throws {

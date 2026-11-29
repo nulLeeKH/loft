@@ -355,6 +355,12 @@ struct TimingPolicyTests {
         #expect(timing.settleDelays == SettleDelays.standard)
     }
 
+    @Test func fiveRetriesAreTheDefault() {
+        #expect(TimingPolicy.standard.maxRetryAttempts == 5)
+        #expect(TimingPolicy.standard.retryPolicy.maximumAttempts == 5)
+        #expect(RetryPolicy.standard.maximumAttempts == 5)
+    }
+
     @Test func initialiserClampsEveryValue() {
         let low = TimingPolicy(
             networkDebounceSeconds: 0, wakeDebounceSeconds: -5, retryInitialDelaySeconds: 0,

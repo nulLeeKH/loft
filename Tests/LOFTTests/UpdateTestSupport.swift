@@ -37,7 +37,7 @@ final class ScriptedProber: RouteProbing, @unchecked Sendable {
     struct Call: Equatable {
         var route: RouteConfig
         var folder: String
-        var secretOwner: ProfileID
+        var profileID: ProfileID
         var username: String
     }
 
@@ -70,10 +70,10 @@ final class ScriptedProber: RouteProbing, @unchecked Sendable {
         continuation?.resume()
     }
 
-    func test(_ route: RouteConfig, folder: String, secretOwner: ProfileID, login: inout NASLogin) async -> ProbeResult {
+    func test(_ route: RouteConfig, folder: String, profileID: ProfileID, login: inout NASLogin) async -> ProbeResult {
         defer { login.wipePassword() }
         let username = login.username
-        lock.withLock { recorded.append(Call(route: route, folder: folder, secretOwner: secretOwner, username: username)) }
+        lock.withLock { recorded.append(Call(route: route, folder: folder, profileID: profileID, username: username)) }
         if lock.withLock({ isHolding }) {
             await withCheckedContinuation { continuation in
                 let resumeNow = lock.withLock { () -> Bool in

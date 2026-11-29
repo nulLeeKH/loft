@@ -415,3 +415,110 @@ enum VendoredRclone {
         return FileManager.default.isExecutableFile(atPath: binary.path(percentEncoded: false)) ? binary : nil
     }()
 }
+
+/// Items written by another build are re-written once, so the running binary owns them afterwards.
+@Suite struct KeychainResealTests {
+    static let service = AccountPassword.keychainService
+    static let account = StoredAccount(id: Sample.account, label: "Owner", username: "owner")
+
+    @Test func aPasswordFromAnotherBuildIsResealedOnceAndKeepsItsValue() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "old-build")
+        let store = KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "new-build"))
+
+        let login = try store.login(for: Self.account)
+
+        #expect(login.password == Array(Sample.nasPassword.utf8))
+        #expect(keychain.seal(service: Self.service, account: Sample.account.rawValue) == "new-build")
+        #expect(try keychain.copy(service: Self.service, account: Sample.account.rawValue) == Data(Sample.nasPassword.utf8))
+    }
+
+    @Test func anItemWithoutASealCountsAsAnotherBuilds() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: nil)
+        let store = KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "new-build"))
+        _ = try store.login(for: Self.account)
+        #expect(keychain.seal(service: Self.service, account: Sample.account.rawValue) == "new-build")
+    }
+
+    @Test func anItemOfThisBuildIsNeverRewritten() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "this-build")
+        keychain.failNextAdds(5)
+        let store = KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "this-build"))
+        _ = try store.login(for: Self.account)
+        #expect(try keychain.copy(service: Self.service, account: Sample.account.rawValue) == Data(Sample.nasPassword.utf8))
+    }
+
+    @Test func eachItemIsCheckedOnlyOncePerLaunch() throws {
+        let keychain = InMemoryKeychain()
+        let resealer = KeychainResealer(build: "new-build")
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "old-build")
+        let store = KeychainCredentialStore(keychain: keychain, resealer: resealer)
+        _ = try store.login(for: Self.account)
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "old-build")
+        _ = try store.login(for: Self.account)
+        #expect(keychain.seal(service: Self.service, account: Sample.account.rawValue) == "old-build")
+    }
+
+    @Test func aSingleFailedWriteBackIsRetried() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: "item", secret: Data("value".utf8), seal: "old-build")
+        keychain.failNextAdds(1)
+        try KeychainResealer(build: "new-build").resealIfNeeded(keychain, service: Self.service, account: "item", secret: Data("value".utf8))
+        #expect(try keychain.copy(service: Self.service, account: "item") == Data("value".utf8))
+        #expect(keychain.seal(service: Self.service, account: "item") == "new-build")
+    }
+
+    @Test func aWriteBackThatKeepsFailingIsReportedAndLeavesNoHalfItem() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: "item", secret: Data("value".utf8), seal: "old-build")
+        keychain.failNextAdds(2)
+        let resealer = KeychainResealer(build: "new-build")
+        #expect(throws: KeychainError.resealFailed) {
+            try resealer.resealIfNeeded(keychain, service: Self.service, account: "item", secret: Data("value".utf8))
+        }
+        #expect(!keychain.exists(service: Self.service, account: "item"))
+        #expect(keychain.seal(service: Self.service, account: "item") == nil)
+    }
+
+    @Test func aFailedResealStillReturnsThePasswordJustRead() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "old-build")
+        keychain.failNextAdds(2)
+        let store = KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "new-build"))
+        #expect(try store.login(for: Self.account).password == Array(Sample.nasPassword.utf8))
+    }
+
+    @Test func theConfigSecretHelperResealsTooAndStillPrintsTheSecret() throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: ConfigSecret.keychainService, account: Sample.profileID.rawValue, secret: Data(Sample.configSecret.utf8), seal: "old-build")
+        let helper = ConfigSecretHelper(keychain: keychain, resealer: KeychainResealer(build: "new-build"))
+        let output = Pipe()
+        let code = helper.run(arguments: ["LOFT", "config-secret", Sample.profileID.rawValue], output: output.fileHandleForWriting, errorOutput: FileHandle.nullDevice)
+        try? output.fileHandleForWriting.close()
+        #expect(code == .success)
+        #expect(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) == Sample.configSecret + "\n")
+        #expect(keychain.seal(service: ConfigSecret.keychainService, account: Sample.profileID.rawValue) == "new-build")
+    }
+
+    @Test func newItemsAreSealedByTheRunningBuild() throws {
+        let keychain = InMemoryKeychain()
+        let store = KeychainCredentialStore(keychain: keychain)
+        var password = Array("pw".utf8)
+        try store.savePassword(&password, for: Sample.account)
+        #expect(keychain.seal(service: Self.service, account: Sample.account.rawValue) == BuildSeal.current)
+        #expect(!BuildSeal.current.isEmpty)
+    }
+
+    @Test func aRegeneratedConfigSecretIsFreshAndSealed() async throws {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: ConfigSecret.keychainService, account: Sample.profileID.rawValue, secret: Data("stale".utf8), seal: "old-build")
+        let store = KeychainCredentialStore(keychain: keychain)
+        try await store.regenerateConfigSecret(for: Sample.profileID)
+        let fresh = try keychain.copy(service: ConfigSecret.keychainService, account: Sample.profileID.rawValue)
+        #expect(fresh != Data("stale".utf8))
+        #expect(fresh.count == 64)
+        #expect(keychain.seal(service: ConfigSecret.keychainService, account: Sample.profileID.rawValue) == BuildSeal.current)
+    }
+}

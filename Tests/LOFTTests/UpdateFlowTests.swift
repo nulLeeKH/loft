@@ -223,6 +223,21 @@ struct UpdateControllerTests {
         #expect(h.controller.stage == .available(Kit.manifest))
         #expect(h.installer.stagedCount == 0)
         #expect(h.controller.presentation.actions.contains(.download(Kit.manifest.releaseNotesURL)))
+        #expect(h.controller.presentation.installLocationHint == "Move LOFT to Applications to install updates automatically.")
+    }
+
+    @Test func aReadOnlyInstallLocationExplainsItselfEvenForAnAvailableReleaseInNotifyMode() async {
+        let h = Self.harness(mode: .notifyOnly, canInstallInPlace: false)
+        await h.controller.checkAutomatically()
+        #expect(h.controller.stage == .available(Kit.manifest))
+        #expect(h.controller.presentation.installLocationHint == StatusText.moveToApplications)
+        #expect(h.controller.presentation.actions.first == .download(Kit.manifest.releaseNotesURL))
+    }
+
+    @Test func aWritableInstallLocationNeedsNoHint() async {
+        let h = Self.harness(mode: .downloadAndAsk)
+        await h.controller.checkAutomatically()
+        #expect(h.controller.presentation.installLocationHint == nil)
     }
 
     @Test func manualInstallIsRefusedWhileADiskIsBusy() async {

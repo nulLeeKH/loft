@@ -46,7 +46,7 @@ struct AppComposition: Sendable {
             sleepWake: SleepWakeObserver(),
             loginItems: LoginItemController(),
             secretHelper: secretHelper,
-            routeProber: RouteTester(rcloneLocator: rcloneLocator, secretHelper: secretHelper),
+            routeProber: RouteTester(rcloneLocator: rcloneLocator),
             updates: .live(currentVersion: AppInfo.version())
         )
     }
@@ -98,7 +98,7 @@ struct AppComposition: Sendable {
 
 /// Tries an unsaved route without touching any live mount or config.
 protocol RouteProbing: Sendable {
-    func test(_ route: RouteConfig, folder: String, secretOwner: ProfileID, login: inout NASLogin) async -> ProbeResult
+    func test(_ route: RouteConfig, folder: String, profileID: ProfileID, login: inout NASLogin) async -> ProbeResult
 }
 
 extension RouteTester: RouteProbing {}
@@ -125,7 +125,7 @@ struct UpdateServices: Sendable {
     var currentVersion: SemanticVersion
     var checker: any UpdateChecking
     var installer: any UpdateInstalling
-    /// LOFT runs from an app bundle, so a verified in-place install is possible.
+    /// LOFT runs from a writable app bundle on a writable volume, so a verified in-place install is possible.
     var canInstallInPlace: Bool
     var openURL: @MainActor @Sendable (URL) -> Void
     /// Quits so the relaunch scheduled by the installer can start the new bundle.
@@ -136,12 +136,11 @@ struct UpdateServices: Sendable {
 
     static func live(currentVersion text: String) -> UpdateServices {
         let version = SemanticVersion(text) ?? SemanticVersion(major: 0, minor: 0, patch: 0)
-        let runsFromAppBundle = Bundle.main.bundleURL.pathExtension == "app"
         return UpdateServices(
             currentVersion: version,
             checker: GitHubUpdateChecker(currentVersion: version),
             installer: AppBundleUpdater(),
-            canInstallInPlace: runsFromAppBundle,
+            canInstallInPlace: AppBundleUpdater.canInstallInPlace(at: Bundle.main.bundleURL),
             openURL: { NSWorkspace.shared.open($0) },
             relaunch: { NSApp.terminate(nil) }
         )

@@ -6,7 +6,7 @@ import LOFTCore
 enum AppInfo {
     static let credit = "Built by BURGESS1977™"
     /// The version `build_app.sh` stamps by default, shown when running outside an app bundle.
-    static let unbundledVersion = "0.1.0"
+    static let unbundledVersion = "0.1.1"
 
     static func version(in bundle: Bundle = .main) -> String {
         bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? unbundledVersion
@@ -375,6 +375,8 @@ struct UpdatePresentation: Equatable {
     var knownManifest: UpdateManifest?
     /// A one-off message, such as why an install was refused, shown instead of the stage line.
     var notice: String?
+    /// False when LOFT runs from a disk image or a folder it cannot write to; updates then go through GitHub.
+    var canInstallInPlace = true
 
     var downloadURL: URL { knownManifest?.releaseNotesURL ?? Self.releasesURL }
 
@@ -391,6 +393,13 @@ struct UpdatePresentation: Equatable {
         case .installing(let manifest): "Installing \(manifest.versionLabel)…"
         case .failed(let failure): StatusText.updateFailure(failure)
         }
+    }
+
+    /// Why LOFT only links to GitHub instead of installing, shown under the status line.
+    var installLocationHint: String? {
+        guard !canInstallInPlace else { return nil }
+        if case .available = stage { return StatusText.moveToApplications }
+        return mode.downloadsInBackground ? StatusText.moveToApplications : nil
     }
 
     var isError: Bool {

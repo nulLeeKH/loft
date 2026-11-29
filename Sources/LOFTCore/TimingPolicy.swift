@@ -32,7 +32,7 @@ public struct TimingPolicy: Sendable, Equatable, Codable {
         wakeDebounceSeconds: Int = 3,
         retryInitialDelaySeconds: Int = 2,
         retryMaxDelaySeconds: Int = 60,
-        maxRetryAttempts: Int = 6
+        maxRetryAttempts: Int = 5
     ) {
         self.networkDebounceSeconds = networkDebounceSeconds.clamped(to: Self.networkDebounceRange)
         self.wakeDebounceSeconds = wakeDebounceSeconds.clamped(to: Self.wakeDebounceRange)

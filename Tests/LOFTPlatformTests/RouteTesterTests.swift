@@ -9,24 +9,134 @@ import Testing
         let temporary = try TemporaryDirectory()
         let tester = RouteTester(
             rcloneLocator: RcloneLocator(candidates: [temporary.child("missing-rclone")]),
-            secretHelper: temporary.child("helper"),
             temporaryRoot: temporary.url
         )
         var login = NASLogin(username: "loft-test", password: Array("SECRET".utf8))
-        #expect(await tester.test(Sample.webDAVRoute, folder: "", secretOwner: Sample.profileID, login: &login) == .unreachable)
+        #expect(await tester.test(Sample.webDAVRoute, folder: "", profileID: Sample.profileID, login: &login) == .unreachable)
         #expect(login.password.isEmpty)
     }
 
     @Test func configFailuresMapToWhatTheUserCanActOn() {
         #expect(RouteTester.result(for: .encryptionFailed(EncryptionFailure(rcloneExitCode: 1))) == .rejected(.configUnlockFailed))
         #expect(RouteTester.result(for: .encryptionMarkerMissing) == .rejected(.configUnlockFailed))
+        #expect(RouteTester.result(for: .configLocked) == .rejected(.configUnlockFailed))
         #expect(RouteTester.result(for: .controlDaemonUnavailable) == .unreachable)
         #expect(RouteTester.result(for: .remoteRejected) == .unreachable)
     }
+
+    /// What rclone would see while the throwaway config is being encrypted.
+    private final class PassphraseWitness: @unchecked Sendable {
+        let lock = NSLock()
+        var passwordCommand: String?
+        var passphrase: Data?
+        var permissions: Int?
+        var workspace: String?
+    }
+
+    private static func fakeRclone(in temporary: TemporaryDirectory) throws -> URL {
+        let rclone = temporary.child("rclone")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: rclone)
+        chmod(rclone.path(percentEncoded: false), 0o700)
+        return rclone
+    }
+
+    @Test func theThrowawayConfigIsLockedWithAOneTimePassphraseNotTheKeychain() async throws {
+        let temporary = try TemporaryDirectory()
+        let scratch = temporary.child("rt")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let witness = PassphraseWitness()
+        let runner = ScriptedCommandRunner(replies: [{ invocation in
+            guard invocation.arguments.contains("encryption"),
+                  let flag = invocation.arguments.firstIndex(of: "--password-command") else { return nil }
+            let command = invocation.arguments[flag + 1]
+            let file = String(command.split(separator: " ").last ?? "")
+            let attributes = try? FileManager.default.attributesOfItem(atPath: file)
+            witness.lock.withLock {
+                witness.passwordCommand = command
+                witness.passphrase = FileManager.default.contents(atPath: file)
+                witness.permissions = (attributes?[.posixPermissions] as? NSNumber)?.intValue
+                witness.workspace = URL(filePath: file).deletingLastPathComponent().path(percentEncoded: false)
+            }
+            return CommandResult(exitCode: 0)
+        }])
+        let generated = Data("one-time-test-passphrase".utf8)
+        let tester = RouteTester(
+            rcloneLocator: RcloneLocator(candidates: [try Self.fakeRclone(in: temporary)]),
+            runner: runner,
+            temporaryRoot: scratch,
+            makePassphrase: { generated }
+        )
+        var login = NASLogin(username: "loft-test", password: Array("SECRET".utf8))
+
+        let result = await tester.test(Sample.webDAVRoute, folder: "", profileID: Sample.profileID, login: &login)
+
+        #expect(result == .rejected(.configUnlockFailed))
+        #expect(login.password.isEmpty)
+        let command = try #require(witness.lock.withLock { witness.passwordCommand })
+        #expect(command.hasPrefix("\"/bin/cat\" "))
+        #expect(!command.contains(ConfigSecretCommand.helperVerb))
+        #expect(witness.lock.withLock { witness.passphrase } == generated)
+        #expect(witness.lock.withLock { witness.permissions } == 0o600)
+        let workspace = try #require(witness.lock.withLock { witness.workspace })
+        #expect(workspace.hasPrefix(scratch.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: workspace))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path(percentEncoded: false)).isEmpty)
+        #expect(!runner.invocations.flatMap(\.arguments).contains(ConfigSecretCommand.helperVerb))
+        #expect(!runner.invocations.contains { $0.environment.values.contains { $0.contains("one-time-test-passphrase") } })
+    }
+
+    @Test func eachTestGetsAFreshPassphrase() async throws {
+        let temporary = try TemporaryDirectory()
+        let scratch = temporary.child("rt")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let seen = PassphraseWitness()
+        var collected: [Data] = []
+        let runner = ScriptedCommandRunner(replies: [{ invocation in
+            guard let flag = invocation.arguments.firstIndex(of: "--password-command") else { return nil }
+            let file = String(invocation.arguments[flag + 1].split(separator: " ").last ?? "")
+            seen.lock.withLock { seen.passphrase = FileManager.default.contents(atPath: file) }
+            return CommandResult(exitCode: 0)
+        }])
+        let tester = RouteTester(rcloneLocator: RcloneLocator(candidates: [try Self.fakeRclone(in: temporary)]), runner: runner, temporaryRoot: scratch)
+        for _ in 0..<2 {
+            var login = NASLogin(username: "loft-test", password: Array("SECRET".utf8))
+            _ = await tester.test(Sample.webDAVRoute, folder: "", profileID: Sample.profileID, login: &login)
+            collected.append(try #require(seen.lock.withLock { seen.passphrase }))
+        }
+        #expect(collected[0] != collected[1])
+        #expect(collected.allSatisfy { $0.count >= 64 })
+    }
+
+    @Test func aPassphraseThatCannotBeMadeLeavesNothingBehind() async throws {
+        struct NoRandomness: Error {}
+        let temporary = try TemporaryDirectory()
+        let scratch = temporary.child("rt")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let runner = ScriptedCommandRunner()
+        let tester = RouteTester(
+            rcloneLocator: RcloneLocator(candidates: [try Self.fakeRclone(in: temporary)]),
+            runner: runner,
+            temporaryRoot: scratch,
+            makePassphrase: { throw NoRandomness() }
+        )
+        var login = NASLogin(username: "loft-test", password: Array("SECRET".utf8))
+        #expect(await tester.test(Sample.webDAVRoute, folder: "", profileID: Sample.profileID, login: &login) == .unreachable)
+        #expect(login.password.isEmpty)
+        #expect(runner.invocations.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path(percentEncoded: false)).isEmpty)
+    }
+
+    @Test func shreddingZeroesThenRemovesTheFile() throws {
+        let temporary = try TemporaryDirectory()
+        let file = temporary.child("passphrase")
+        try Data("secret".utf8).write(to: file)
+        RouteTester.shred(file)
+        #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+    }
 }
 
-/// Tests unsaved routes against the vendored rclone's own `serve webdav` and `serve ftp` on 127.0.0.1. A shell
-/// script stands in for LOFT's `config-secret` helper, and the real keychain is never touched.
+/// Tests unsaved routes against the vendored rclone's own `serve webdav` and `serve ftp` on 127.0.0.1.
+/// No `config-secret` helper exists at all: the throwaway config never needs the keychain.
 @Suite(.enabled(if: VendoredRclone.url != nil, "vendor/rclone/rclone is not fetched"), .serialized)
 struct RouteTesterTests {
     static let username = "loft-test"
@@ -36,7 +146,6 @@ struct RouteTesterTests {
     private struct Fixture {
         let temporary: TemporaryDirectory
         let rclone: URL
-        let helper: URL
         let served: URL
         let scratch: URL
         let savedHome: URL
@@ -50,23 +159,16 @@ struct RouteTesterTests {
 
         let server: Server
 
-        init(helperSucceeds: Bool = true, server: Server = .webDAV) throws {
+        init(server: Server = .webDAV) throws {
             self.server = server
             temporary = try TemporaryDirectory()
             rclone = try #require(VendoredRclone.url)
-            helper = temporary.child("helper.sh")
             served = temporary.child("served")
             scratch = temporary.child("rt")
             savedHome = temporary.child("home")
             for folder in [served.appending(path: "home/photos"), scratch] {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             }
-            let body = helperSucceeds
-                ? "[ \"$1\" = config-secret ] && [ \"$2\" = \(Sample.profileID.rawValue) ] || exit 64\necho test-only-route-secret\n"
-                : "exit 69\n"
-            try Data("#!/bin/sh\n\(body)".utf8).write(to: helper)
-            chmod(helper.path(percentEncoded: false), 0o700)
-
             port = try LocalWebDAVEndToEndTests.freeLoopbackPort()
             route = switch server {
             case .webDAV:
@@ -96,7 +198,7 @@ struct RouteTesterTests {
         var savedPaths: ProfilePaths { LOFTPaths(home: savedHome).profile(Sample.profileID) }
 
         var tester: RouteTester {
-            RouteTester(rcloneLocator: RcloneLocator(candidates: [rclone]), secretHelper: helper, temporaryRoot: scratch)
+            RouteTester(rcloneLocator: RcloneLocator(candidates: [rclone]), temporaryRoot: scratch)
         }
 
         var scratchEntries: [String] {
@@ -138,7 +240,7 @@ struct RouteTesterTests {
 
         func test(password: String, folder: String) async -> (ProbeResult, NASLogin) {
             var login = NASLogin(username: RouteTesterTests.username, password: Array(password.utf8))
-            let result = await tester.test(route, folder: folder, secretOwner: Sample.profileID, login: &login)
+            let result = await tester.test(route, folder: folder, profileID: Sample.profileID, login: &login)
             return (result, login)
         }
     }
@@ -213,16 +315,5 @@ struct RouteTesterTests {
         #expect(result == .unreachable)
         #expect(login.password.isEmpty)
         #expect(fixture.scratchEntries.isEmpty)
-    }
-
-    @Test func aMissingConfigSecretIsAnUnlockFailureNotAWrongPassword() async throws {
-        let fixture = try Fixture(helperSucceeds: false)
-        let server = try fixture.startServer()
-        defer { server.terminate(); server.waitUntilExit() }
-        let (result, login) = await fixture.test(password: Self.password, folder: "")
-        #expect(result == .rejected(.configUnlockFailed))
-        #expect(login.password.isEmpty)
-        #expect(fixture.scratchEntries.isEmpty)
-        #expect(try Data(contentsOf: fixture.savedPaths.rcloneConfig) == Self.savedConfig)
     }
 }
