@@ -55,7 +55,7 @@ public struct SettleDelays: Sendable, Equatable {
     public var network: Duration
     public var wake: Duration
 
-    public init(network: Duration = .seconds(2), wake: Duration = .seconds(3)) {
+    public init(network: Duration = .seconds(3), wake: Duration = .seconds(3)) {
         self.network = network
         self.wake = wake
     }

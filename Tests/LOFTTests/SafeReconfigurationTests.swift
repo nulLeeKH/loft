@@ -194,7 +194,7 @@ struct ProbeVerdictTextTests {
 struct MinimalChromeTests {
     @Test func theFooterCarriesVersionAndCredit() {
         #expect(AppInfo.footer == "LOFT \(AppInfo.version()) · Built by BURGESS1977™")
-        #expect(AppInfo.unbundledVersion == "0.1.3")
+        #expect(AppInfo.unbundledVersion == "0.1.4")
     }
 
     @Test func noAboutPanelIsLeftInTheSources() throws {

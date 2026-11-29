@@ -5,9 +5,9 @@ import Testing
 struct RetryPolicyTests {
     let policy = RetryPolicy.standard
 
-    @Test func delaysDoubleFromTwoSecondsUpToTheCap() {
-        let delays = (1...8).map(policy.delay(forAttempt:))
-        #expect(delays == [2, 4, 8, 16, 32, 60, 60, 60].map(Duration.seconds))
+    @Test func delaysDoubleFromOneSecondUpToTheCap() {
+        let delays = (1...9).map(policy.delay(forAttempt:))
+        #expect(delays == [1, 2, 4, 8, 16, 32, 60, 60, 60].map(Duration.seconds))
     }
 
     @Test func delayNeverExceedsSixtySeconds() {
@@ -17,8 +17,8 @@ struct RetryPolicyTests {
     }
 
     @Test func attemptsBelowOneUseTheInitialDelay() {
-        #expect(policy.delay(forAttempt: 0) == .seconds(2))
-        #expect(policy.delay(forAttempt: -3) == .seconds(2))
+        #expect(policy.delay(forAttempt: 0) == .seconds(1))
+        #expect(policy.delay(forAttempt: -3) == .seconds(1))
     }
 
     @Test(arguments: [

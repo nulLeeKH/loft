@@ -66,7 +66,6 @@ struct LOFTMenuContent: View {
     private var settingsItems: some View {
         ForEach(state.settingsItems) { item in
             Button(item.title) { openSettings(item.target) }
-                .keyboardShortcut(item.shortcut.map { KeyboardShortcut(KeyEquivalent($0)) })
         }
     }
 

@@ -9,7 +9,7 @@ public struct RetryPolicy: Sendable, Equatable {
     public var consecutiveFailuresBeforeSwitch: Int
 
     public init(
-        initialDelay: Duration = .seconds(2),
+        initialDelay: Duration = .seconds(1),
         maximumDelay: Duration = .seconds(60),
         maximumAttempts: Int = 5,
         jitterRatio: Double = 0.2,
@@ -26,7 +26,7 @@ public struct RetryPolicy: Sendable, Equatable {
 
     public static let standard = RetryPolicy()
 
-    /// Attempts are counted from 1: 2s, 4s, 8s, 16s, 32s, then capped at 60s.
+    /// Attempts are counted from 1: 1s, 2s, 4s, 8s, 16s, 32s, then capped at 60s.
     public func delay(forAttempt attempt: Int) -> Duration {
         var delay = initialDelay
         for _ in 1..<max(attempt, 1) {

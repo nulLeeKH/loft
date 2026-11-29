@@ -355,6 +355,17 @@ struct TimingPolicyTests {
         #expect(timing.settleDelays == SettleDelays.standard)
     }
 
+    @Test func defaultsRetryAfterOneSecondAndSettleThreeSecondsAfterNetworkOrWake() {
+        let timing = TimingPolicy.standard
+        #expect(timing.retryInitialDelaySeconds == 1)
+        #expect(timing.retryMaxDelaySeconds == 60)
+        #expect(timing.maxRetryAttempts == 5)
+        #expect(timing.networkDebounceSeconds == 3)
+        #expect(timing.wakeDebounceSeconds == 3)
+        #expect(RetryPolicy.standard.initialDelay == .seconds(1))
+        #expect(SettleDelays.standard == SettleDelays(network: .seconds(3), wake: .seconds(3)))
+    }
+
     @Test func fiveRetriesAreTheDefault() {
         #expect(TimingPolicy.standard.maxRetryAttempts == 5)
         #expect(TimingPolicy.standard.retryPolicy.maximumAttempts == 5)

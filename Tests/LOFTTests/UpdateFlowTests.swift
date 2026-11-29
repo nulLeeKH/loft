@@ -67,10 +67,24 @@ struct UpdatePresentationTests {
         for stage in unlocked { #expect(!Self.presentation(stage).locksModePicker, "\(stage)") }
     }
 
-    @Test func anAvailableReleaseLinksToGitHub() {
-        let available = Self.presentation(.available(Self.manifest))
-        #expect(available.actions == [.download(Self.notesURL), .check(isEnabled: true)])
+    @Test(arguments: [UpdateMode.notifyOnly, .off])
+    func anAvailableReleaseOffersAnInAppInstallAndGitHub(mode: UpdateMode) {
+        let available = Self.presentation(.available(Self.manifest), mode: mode)
+        #expect(available.actions == [.download(Self.notesURL), .downloadAndInstall(versionLabel: "v0.2.0")])
+        #expect(available.actions.map(\.title) == ["Download from GitHub…", "Download & Install (v0.2.0)"])
+        #expect(!available.actions.contains { if case .check = $0 { true } else { false } })
         #expect(available.status == "LOFT v0.2.0 is available.")
+        #expect(available.installLocationHint == nil)
+        #expect(available.menuItems.map(\.title) == ["Update to v0.2.0…", "Download from GitHub…"])
+        #expect(available.menuItems.map(\.action) == [.downloadAndInstall, .download(Self.notesURL)])
+    }
+
+    @Test(arguments: [UpdateMode.notifyOnly, .off])
+    func anAvailableReleaseOnAReadOnlyVolumeOnlyLinksToGitHub(mode: UpdateMode) {
+        var available = Self.presentation(.available(Self.manifest), mode: mode)
+        available.canInstallInPlace = false
+        #expect(available.actions == [.download(Self.notesURL), .check(isEnabled: true)])
+        #expect(available.installLocationHint == StatusText.moveToApplications)
         #expect(available.menuItems == [UpdateMenuItem(title: "Update Available (v0.2.0) — Download from GitHub…", action: .download(Self.notesURL))])
     }
 
@@ -211,10 +225,79 @@ struct UpdateControllerTests {
         await h.controller.checkAutomatically()
         #expect(h.controller.stage == .available(Kit.manifest))
         #expect(h.installer.stagedCount == 0)
-        #expect(h.controller.presentation.menuItems.map(\.action) == [.download(Kit.manifest.releaseNotesURL)])
+        #expect(h.controller.presentation.menuItems.map(\.action) == [.downloadAndInstall, .download(Kit.manifest.releaseNotesURL)])
 
         h.controller.openDownloadPage()
         #expect(h.recorder.openedURLs == [Kit.manifest.releaseNotesURL])
+    }
+
+    @Test(arguments: [UpdateMode.notifyOnly, .off])
+    func downloadAndInstallStagesVerifiesAndInstallsOnRequest(mode: UpdateMode) async {
+        let h = Self.harness(mode: mode)
+        await h.controller.checkNow()
+        #expect(h.controller.stage == .available(Kit.manifest))
+
+        await h.controller.downloadAndInstall()
+        #expect(h.installer.stagedCount == 1)
+        #expect(h.gate.disconnectCalls == 1)
+        #expect(h.installer.installedCount == 1)
+        #expect(h.recorder.relaunches == 1)
+        #expect(h.controller.mode == mode)
+        #expect(h.saved.modes.isEmpty)
+    }
+
+    @Test(arguments: [UpdateMode.notifyOnly, .off])
+    func downloadAndInstallKeepsTheDownloadReadyWhileADiskIsBusy(mode: UpdateMode) async {
+        let gate = ScriptedDiskGate(busy: ["Studio"])
+        let h = Self.harness(mode: mode, gate: gate)
+        await h.controller.checkNow()
+        await h.controller.downloadAndInstall()
+
+        #expect(h.controller.stage == .readyToInstall(Kit.manifest, stagedPath: Kit.staged(Kit.manifest).directory))
+        #expect(h.controller.notice == "Can’t install while “Studio” is busy. Try again once idle.")
+        #expect(h.installer.stagedCount == 1)
+        #expect(h.installer.discardedCount == 0)
+        #expect(gate.disconnectCalls == 0)
+        #expect(h.recorder.relaunches == 0)
+        #expect(h.controller.presentation.actions == [.download(Kit.manifest.releaseNotesURL), .install(versionLabel: "v0.2.0")])
+
+        gate.busyDiskNames = []
+        await h.controller.installNow()
+        #expect(h.installer.stagedCount == 1)
+        #expect(h.installer.installedCount == 1)
+        #expect(h.recorder.relaunches == 1)
+    }
+
+    @Test func downloadAndInstallKeepsTheDownloadWhenADiskRefusesToDisconnect() async {
+        let h = Self.harness(mode: .notifyOnly, gate: ScriptedDiskGate(refusing: [.smbDefault]))
+        await h.controller.checkNow()
+        await h.controller.downloadAndInstall()
+
+        #expect(h.controller.stage == .readyToInstall(Kit.manifest, stagedPath: Kit.staged(Kit.manifest).directory))
+        #expect(h.controller.notice == StatusText.updateFailure(.busyDisks([.smbDefault])))
+        #expect(h.installer.discardedCount == 0)
+        #expect(h.recorder.relaunches == 0)
+    }
+
+    @Test func aFailedDownloadAndInstallShowsTheFailure() async {
+        let h = Self.harness(mode: .notifyOnly, installer: ScriptedInstaller(stageFailure: .checksumMismatch))
+        await h.controller.checkNow()
+        await h.controller.downloadAndInstall()
+        #expect(h.controller.stage == .failed(.checksumMismatch))
+        #expect(h.recorder.relaunches == 0)
+    }
+
+    @Test func downloadAndInstallDoesNothingWithoutAnAvailableReleaseOrAWritableLocation() async {
+        let idle = Self.harness(mode: .notifyOnly)
+        await idle.controller.downloadAndInstall()
+        #expect(idle.installer.stagedCount == 0)
+        #expect(idle.controller.stage == .idle)
+
+        let readOnly = Self.harness(mode: .notifyOnly, canInstallInPlace: false)
+        await readOnly.controller.checkNow()
+        await readOnly.controller.downloadAndInstall()
+        #expect(readOnly.installer.stagedCount == 0)
+        #expect(readOnly.controller.stage == .available(Kit.manifest))
     }
 
     @Test func upToDateAndFailuresAreReported() async {
@@ -485,8 +568,8 @@ final class LOFTViewModelUpdateTests {
         #expect(model.menuState.updateItems.isEmpty)
 
         await model.updates.checkNow()
-        #expect(model.menuState.updateItems.map(\.title) == ["Update Available (v0.2.0) — Download from GitHub…"])
-        #expect(model.setupState.updates.actions == [.download(UpdateTestKit.manifest.releaseNotesURL), .check(isEnabled: true)])
+        #expect(model.menuState.updateItems.map(\.title) == ["Update to v0.2.0…", "Download from GitHub…"])
+        #expect(model.setupState.updates.actions == [.download(UpdateTestKit.manifest.releaseNotesURL), .downloadAndInstall(versionLabel: "v0.2.0")])
 
         model.performUpdateMenuAction(.download(UpdateTestKit.manifest.releaseNotesURL))
         model.performUpdateAction(.download(UpdateTestKit.manifest.releaseNotesURL))
@@ -494,6 +577,20 @@ final class LOFTViewModelUpdateTests {
 
         model.performUpdateMenuAction(.openSettings)
         #expect(model.settingsRequest?.target == .general)
+    }
+
+    @Test func theUpdateMenuItemDownloadsAndInstallsInNotifyOnlyMode() async throws {
+        let recorder = UpdateRecorder()
+        let installer = ScriptedInstaller()
+        let services = UpdateTestKit.services(checker: ScriptedChecker([.available(UpdateTestKit.manifest)]), installer: installer, recorder: recorder)
+        let model = try makeModel(TestComposition.make(home: home, updates: services))
+        await model.updates.checkNow()
+
+        model.performUpdateMenuAction(.downloadAndInstall)
+        await UpdateControllerTests.eventually { recorder.relaunches == 1 }
+        #expect(installer.stagedCount == 1)
+        #expect(installer.installedCount == 1)
+        #expect(model.setupState.updates.mode == .notifyOnly)
     }
 
     @Test func withNoDisksNothingBlocksAnInstall() async throws {

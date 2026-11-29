@@ -51,7 +51,7 @@ struct TransitionTableTests {
         let (next, effects) = transition(.connecting(.probing(.webDAV), candidates: [.webDAV]), event: .probeFinished(.webDAV, .unreachable))
         #expect(next.state == .connecting)
         #expect(next.retry == RetryProgress(attempt: 1, generation: 1))
-        #expect(effects == [.scheduleRetry(after: .seconds(2), generation: 1)])
+        #expect(effects == [.scheduleRetry(after: .seconds(1), generation: 1)])
     }
 
     @Test func row06_noNetworkWaitsDisconnectedWithoutRetrying() {
@@ -87,7 +87,7 @@ struct TransitionTableTests {
         let (next, effects) = transition(.connecting(.mounting(.smb), candidates: [.smb]), event: .mountFinished(.smb, .failed(.timedOut)))
         #expect(next.state == .connecting)
         #expect(next.lastFailure == .timedOut)
-        #expect(effects == [.scheduleRetry(after: .seconds(2), generation: 1)])
+        #expect(effects == [.scheduleRetry(after: .seconds(1), generation: 1)])
     }
 
     @Test func row08_mountPointFailureNeedsAttention() {
@@ -133,7 +133,7 @@ struct TransitionTableTests {
         #expect(next.activeRoute == nil)
         #expect(next.lastGoodRoute == .smb)
         #expect(next.drainOwner == nil)
-        #expect(effects == [.stopActivityPolling, .scheduleRetry(after: .seconds(2), generation: 1)])
+        #expect(effects == [.stopActivityPolling, .scheduleRetry(after: .seconds(1), generation: 1)])
     }
 
     @Test func row12_engineExitDuringUploadPinsDrainOwner() {
@@ -183,7 +183,7 @@ struct TransitionTableTests {
         let (failing, failureEffects) = transition(awake, event: .probeFinished(.smb, .unreachable))
         #expect(failing.state == .connecting)
         #expect(failing.activeRoute == .smb)
-        #expect(failureEffects == [.scheduleRetry(after: .seconds(2), generation: failing.retry.generation)])
+        #expect(failureEffects == [.scheduleRetry(after: .seconds(1), generation: failing.retry.generation)])
     }
 
     @Test func row16_idleAutomaticMountLeavesUnreachableRouteViaIdleUnmount() {

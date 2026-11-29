@@ -109,23 +109,28 @@ final class UpdateController {
             stage = .available(manifest)
             return
         }
-        if staged?.manifest != manifest {
-            discardStaged()
-            stage = .downloading(manifest, .starting)
-            do throws(UpdateFailure) {
-                staged = try await services.installer.stageUpdate(manifest: manifest) { [weak self] step in
-                    await self?.report(step, for: manifest)
-                }
-            } catch {
-                stage = .failed(error)
-                return
-            }
-        }
-        guard let staged else { return }
+        guard let staged = await stageDownload(of: manifest) else { return }
         if mode.installsAutomatically {
             await installWhenIdle()
         } else {
             stage = .readyToInstall(manifest, stagedPath: staged.directory)
+        }
+    }
+
+    /// Downloads and verifies the release unless it is already staged. A failure becomes the stage.
+    private func stageDownload(of manifest: UpdateManifest) async -> StagedUpdate? {
+        if let staged, staged.manifest == manifest { return staged }
+        discardStaged()
+        stage = .downloading(manifest, .starting)
+        do throws(UpdateFailure) {
+            let downloaded = try await services.installer.stageUpdate(manifest: manifest) { [weak self] step in
+                await self?.report(step, for: manifest)
+            }
+            staged = downloaded
+            return downloaded
+        } catch {
+            stage = .failed(error)
+            return nil
         }
     }
 
@@ -169,6 +174,16 @@ final class UpdateController {
     }
 
     // MARK: - Installing
+
+    /// **Download & Install** for a release that was only announced. While any disk is busy the verified
+    /// download is kept as ready to install, so the user can retry once every disk is idle.
+    func downloadAndInstall() async {
+        guard case .available(let manifest) = stage, services.canInstallInPlace, !isInstalling else { return }
+        notice = nil
+        guard let staged = await stageDownload(of: manifest) else { return }
+        stage = .readyToInstall(manifest, stagedPath: staged.directory)
+        await installNow()
+    }
 
     /// **Install & Relaunch**. Refused with a message while any disk is busy; the download is kept.
     func installNow() async {

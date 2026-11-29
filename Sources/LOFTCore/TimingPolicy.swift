@@ -28,9 +28,9 @@ public struct TimingPolicy: Sendable, Equatable, Codable {
     }
 
     public init(
-        networkDebounceSeconds: Int = 2,
+        networkDebounceSeconds: Int = 3,
         wakeDebounceSeconds: Int = 3,
-        retryInitialDelaySeconds: Int = 2,
+        retryInitialDelaySeconds: Int = 1,
         retryMaxDelaySeconds: Int = 60,
         maxRetryAttempts: Int = 5
     ) {

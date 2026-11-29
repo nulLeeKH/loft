@@ -44,7 +44,7 @@ struct InvariantTests {
             if timerEffects.contains(.probe(.smb)) { probes += 1 }
         }
 
-        #expect(scheduledDelays == [2, 4, 8, 16, 32].map(Duration.seconds))
+        #expect(scheduledDelays == [1, 2, 4, 8, 16].map(Duration.seconds))
         #expect(probes == 6)
         #expect(snapshot.state == .needsAttention(.retriesExhausted(lastFailure: .unreachable)))
         let jitteredWorstCase = scheduledDelays.map { RetryPolicy.standard.jittered($0, unitJitter: 1) }
@@ -189,7 +189,7 @@ struct InvariantTests {
         let probing = Snapshot.connecting(.probing(.smb), candidates: [.smb], mode: .smbOnly)
         let (next, effects) = transition(probing, event: .probeFinished(.smb, .unreachable))
         #expect(next.state == .connecting)
-        #expect(effects == [.scheduleRetry(after: .seconds(2), generation: 1)])
+        #expect(effects == [.scheduleRetry(after: .seconds(1), generation: 1)])
 
         let (retrying, retryEffects) = transition(next, event: .retryTimerFired(generation: 1))
         #expect(retrying.candidates == [.smb])

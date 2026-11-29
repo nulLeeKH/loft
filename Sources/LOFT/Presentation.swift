@@ -6,7 +6,7 @@ import LOFTCore
 enum AppInfo {
     static let credit = "Built by BURGESS1977™"
     /// The version `build_app.sh` stamps by default, shown when running outside an app bundle.
-    static let unbundledVersion = "0.1.3"
+    static let unbundledVersion = "0.1.4"
 
     static func version(in bundle: Bundle = .main) -> String {
         bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? unbundledVersion
@@ -119,7 +119,7 @@ struct MenuState: Equatable {
         [
             SettingsMenuItem(title: setupNeedsAttention ? "Manage Disks… ⚠︎" : "Manage Disks…", target: .disks),
             SettingsMenuItem(title: "Accounts…", target: .accounts),
-            SettingsMenuItem(title: "Settings…", target: .general, shortcut: ","),
+            SettingsMenuItem(title: "Settings…", target: .general),
         ]
     }
 }
@@ -166,7 +166,6 @@ struct SettingsRequest: Equatable, Identifiable {
 struct SettingsMenuItem: Equatable, Identifiable {
     let title: String
     let target: SettingsTarget
-    var shortcut: Character?
 
     var id: SettingsTarget { target }
 }
@@ -364,12 +363,14 @@ extension DownloadProgress {
 /// A button in the Updates section.
 enum UpdateAction: Equatable, Identifiable {
     case check(isEnabled: Bool)
+    case downloadAndInstall(versionLabel: String)
     case install(versionLabel: String)
     case download(URL)
 
     var id: String {
         switch self {
         case .check: "check"
+        case .downloadAndInstall: "downloadAndInstall"
         case .install: "install"
         case .download: "download"
         }
@@ -378,6 +379,7 @@ enum UpdateAction: Equatable, Identifiable {
     var title: String {
         switch self {
         case .check: "Check for Updates"
+        case .downloadAndInstall(let version): "Download & Install (\(version))"
         case .install(let version): "Install & Relaunch (\(version))"
         case .download: "Download from GitHub…"
         }
@@ -390,6 +392,7 @@ enum UpdateAction: Equatable, Identifiable {
 }
 
 enum UpdateMenuAction: Equatable {
+    case downloadAndInstall
     case install
     case download(URL)
     case openSettings
@@ -470,8 +473,10 @@ struct UpdatePresentation: Equatable {
             knownManifest == nil ? [.check(isEnabled: false)] : [.download(downloadURL), .check(isEnabled: false)]
         case .downloading, .verifying, .installing:
             [.download(downloadURL), .check(isEnabled: false)]
-        case .available:
-            [.download(downloadURL), .check(isEnabled: true)]
+        case .available(let manifest):
+            canInstallInPlace
+                ? [.download(downloadURL), .downloadAndInstall(versionLabel: manifest.versionLabel)]
+                : [.download(downloadURL), .check(isEnabled: true)]
         case .readyToInstall(let manifest, _):
             [.download(downloadURL), .install(versionLabel: manifest.versionLabel)]
         case .waitingForIdle:
@@ -484,6 +489,11 @@ struct UpdatePresentation: Equatable {
     /// Nothing at all unless there is something to act on.
     var menuItems: [UpdateMenuItem] {
         switch stage {
+        case .available(let manifest) where canInstallInPlace:
+            [
+                UpdateMenuItem(title: "Update to \(manifest.versionLabel)…", action: .downloadAndInstall),
+                UpdateMenuItem(title: "Download from GitHub…", action: .download(downloadURL)),
+            ]
         case .available(let manifest):
             [UpdateMenuItem(title: "Update Available (\(manifest.versionLabel)) — Download from GitHub…", action: .download(downloadURL))]
         case .readyToInstall(let manifest, _):

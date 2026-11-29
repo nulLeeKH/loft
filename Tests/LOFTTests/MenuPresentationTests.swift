@@ -634,13 +634,22 @@ struct MenuLayoutTests {
         let items = PreviewFixtures.singleDiskMenu.settingsItems
         #expect(items.map(\.title) == ["Manage Disks…", "Accounts…", "Settings…"])
         #expect(items.map(\.target) == [.disks, .accounts, .general])
-        #expect(items.map(\.shortcut) == [nil, nil, ","])
+    }
+
+    @Test func settingsCarriesNoCommandCommaShortcutThatTheSettingsSceneWouldSwallow() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let menu = try String(contentsOf: root.appending(path: "Sources/LOFT/LOFTMenuContent.swift"), encoding: .utf8)
+        let presentation = try String(contentsOf: root.appending(path: "Sources/LOFT/Presentation.swift"), encoding: .utf8)
+        #expect(!menu.contains(#"keyboardShortcut(",")"#))
+        #expect(!presentation.contains(#"shortcut: ",""#))
+        #expect(menu.components(separatedBy: ".keyboardShortcut(").count == 2)
+        #expect(menu.contains(#".keyboardShortcut("q")"#))
     }
 
     @Test func manageDisksWarnsWhenSetupNeedsAttention() {
         #expect(PreviewFixtures.emptyMenu.settingsItems.first?.title == "Manage Disks… ⚠︎")
         #expect(PreviewFixtures.emptyMenu.settingsItems.last?.title == "Settings…")
-        #expect(PreviewFixtures.emptyMenu.settingsItems.last?.shortcut == ",")
+        #expect(PreviewFixtures.emptyMenu.settingsItems.last?.target == .general)
     }
 }
 

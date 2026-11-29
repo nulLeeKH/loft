@@ -59,7 +59,7 @@ struct ConnectionStateMachineTests {
         await letBackgroundTasksRun()
         #expect(harness.callsAfter(probesBefore).isEmpty)
 
-        harness.clock.advance(by: .milliseconds(1_999))
+        harness.clock.advance(by: .milliseconds(2_999))
         await letBackgroundTasksRun()
         #expect(harness.callsAfter(probesBefore).isEmpty)
 
@@ -96,7 +96,7 @@ struct ConnectionStateMachineTests {
         #expect(await harness.waitFor { $0.state == .connected(.smb) })
         #expect(await harness.snapshot.isSuspended == false)
 
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
         #expect(await harness.waitFor { $0.network == Fixture.offsiteNetwork })
     }
 
@@ -121,11 +121,11 @@ struct ConnectionStateMachineTests {
         #expect(await harness.waitFor { $0.retry.attempt == 1 })
         let callsBefore = harness.engine.calls.count
 
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(1))
         await letBackgroundTasksRun()
         #expect(harness.callsAfter(callsBefore).isEmpty)
 
-        harness.clock.advance(by: .milliseconds(400))
+        harness.clock.advance(by: .milliseconds(200))
         #expect(await harness.waitFor { $0.state == .connected(.smb) })
     }
 
@@ -138,7 +138,7 @@ struct ConnectionStateMachineTests {
 
         harness.engine.setReachable([.webDAV])
         await harness.machine.networkChanged(Fixture.offsiteNetwork)
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
         #expect(await harness.waitFor { $0.routeFailureStreak == 1 && $0.operation == nil })
         #expect(await harness.snapshot.activeRoute == .smb)
 
@@ -160,7 +160,7 @@ struct ConnectionStateMachineTests {
 
         harness.engine.setReachable([.smb, .webDAV])
         await harness.machine.networkChanged(Fixture.homeNetwork)
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
 
         #expect(await harness.waitFor { $0.state == .connected(.smb) })
         #expect(harness.engine.mountedRoute == .smb)
@@ -173,7 +173,7 @@ struct ConnectionStateMachineTests {
         harness.engine.setReachable([.webDAV])
 
         await harness.machine.networkChanged(Fixture.offsiteNetwork)
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
         #expect(await harness.waitFor { $0.routeFailureStreak == 1 && $0.operation == nil })
         harness.clock.advance(by: .seconds(2))
         #expect(await harness.waitFor { $0.state == .needsAttention(.unmountRefusedBusy(.openFiles)) })
@@ -184,7 +184,7 @@ struct ConnectionStateMachineTests {
         harness.engine.setBusy(nil)
         harness.engine.setReachable([.smb, .webDAV])
         await harness.machine.networkChanged(Fixture.homeNetwork)
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
 
         #expect(await harness.waitFor { $0.state == .connected(.smb) })
         #expect(!harness.engine.calls.contains(.mount(.webDAV)))
@@ -201,7 +201,7 @@ struct ConnectionStateMachineTests {
 
         harness.engine.setReachable([.webDAV])
         await harness.machine.networkChanged(Fixture.offsiteNetwork)
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
         #expect(await harness.waitFor { $0.routeFailureStreak == 1 && $0.operation == nil })
         harness.clock.advance(by: .seconds(2))
 
@@ -213,7 +213,7 @@ struct ConnectionStateMachineTests {
 
         harness.engine.setReachable([.smb, .webDAV])
         await harness.machine.networkChanged(Fixture.homeNetwork)
-        harness.clock.advance(by: .seconds(2))
+        harness.clock.advance(by: .seconds(3))
         #expect(await harness.waitFor { $0.state == .uploading && $0.drainOwner == .smb })
 
         harness.engine.setActivity(.idle)

@@ -237,6 +237,7 @@ final class LOFTViewModel: UpdateDiskGate {
     func performUpdateAction(_ action: UpdateAction) {
         switch action {
         case .check: Task { await updates.checkNow() }
+        case .downloadAndInstall: Task { await updates.downloadAndInstall() }
         case .install: Task { await updates.installNow() }
         case .download: updates.openDownloadPage()
         }
@@ -244,6 +245,7 @@ final class LOFTViewModel: UpdateDiskGate {
 
     func performUpdateMenuAction(_ action: UpdateMenuAction) {
         switch action {
+        case .downloadAndInstall: Task { await updates.downloadAndInstall() }
         case .install: Task { await updates.installNow() }
         case .download: updates.openDownloadPage()
         case .openSettings: requestSettings(.general)
