@@ -4,26 +4,27 @@
 
 ## Features
 
-- **Several disks at once.** Each disk has its own status, Connect / Safely Disconnect and mode in the menu bar. **Manage Disks…**, **Accounts…** and **Settings…** open the matching settings tab.
+- **Several disks at once.** Each disk has its own status, Connect / Safely Disconnect, mode and **Edit Disk…** in the menu bar. **Manage Disks…**, **Accounts…** and **Settings…** open the matching settings tab.
+- **Connect choices that stick.** Connect and Disconnect are remembered across relaunches. A disk's **Keep connected** switch lets you save it without mounting it yet.
 - **SMB, WebDAV and FTP routes.** A disk can have any number of routes in any mix: SMB, WebDAV (HTTPS or HTTP) and FTP (FTPS with explicit or implicit TLS, or plain FTP).
 - **Event-driven, sequential route hopping.** Auto mode tries routes one at a time in your order, never in parallel, so a NAS that rate-limits logins is never flooded. It re-evaluates only when something happens: the network or local IP address changes (or the Mac wakes), the current connection drops, or you press Connect / Reconnect. While connected it probes only the routes ranked above the current one, and while a disk is busy with transfers or unsent changes it waits until the disk is idle before moving. There is no periodic polling. A disk can also be pinned to one route.
 - **Test a route before saving.** The **Test** button on each route tries it in a private throwaway config, without touching the connected disk.
 - **One shared Folder per disk.** Every route of a disk opens the same folder on the NAS, or the whole server when it is left empty.
 - **Account pool.** Add an account once and use it on any disk or route. Passwords live only in the macOS keychain, and each disk's rclone config is encrypted.
-- **Adjustable timing.** The **Timing** tab sets retry delays and how long to wait after a network change or wake.
+- **Adjustable timing.** The **General** tab sets Launch at Login, retry delays and how long to wait after a network change or wake.
 - **In-app updates.** LOFT checks the latest GitHub release once a day, verifies the download's SHA-256 and the app's signature, and can notify only, download and ask, or install automatically once every disk is idle.
 - **Safe by default.** LOFT never forces an unmount and never deletes the cache. A disk with open files or unsent changes stays connected until it is idle.
 
 ## Screenshots
 
 <p align="center">
-  <img src="assets/screenshots/menubar.png" width="640" alt="LOFT menu bar menu with two disks, each showing its status, Connect or Safely Disconnect, and mode">
+  <img src="assets/screenshots/menubar.png" width="640" alt="LOFT menu bar menu with two disks, each showing its status, Connect or Safely Disconnect, mode and Edit Disk">
 </p>
 
 <table>
   <tr>
     <td align="center" valign="top" width="33%">
-      <img src="assets/screenshots/settings-disks.png" alt="Disks tab with a disk's volume name, folder and SMB, WebDAV and FTP routes tried top to bottom"><br>
+      <img src="assets/screenshots/settings-disks.png" alt="Disks tab listing each disk with its status, routes, Connect or Disconnect, Edit and Delete"><br>
       <sub><b>Disks</b></sub>
     </td>
     <td align="center" valign="top" width="33%">
@@ -31,15 +32,15 @@
       <sub><b>Accounts</b></sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <img src="assets/screenshots/settings-timing.png" alt="Timing tab with retry delays, settle delays after a network change or wake, and update settings"><br>
-      <sub><b>Timing</b></sub>
+      <img src="assets/screenshots/settings-general.png" alt="General tab with Launch at Login, retry delays, settle delays after a network change or wake, and update settings"><br>
+      <sub><b>General</b></sub>
     </td>
   </tr>
 </table>
 
 ## Install
 
-Open `LOFT-0.1.2.dmg` and drag LOFT to Applications. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first launch. On macOS 15 or later, right-click → Open no longer gets past it: try to open LOFT once, then choose **Open Anyway** in System Settings › Privacy & Security. Alternatively, run `xattr -dr com.apple.quarantine /Applications/LOFT.app`.
+Open `LOFT-0.1.3.dmg` and drag LOFT to Applications. The app is ad-hoc signed, not notarized, so Gatekeeper blocks the first launch. On macOS 15 or later, right-click → Open no longer gets past it: try to open LOFT once, then choose **Open Anyway** in System Settings › Privacy & Security. Alternatively, run `xattr -dr com.apple.quarantine /Applications/LOFT.app`.
 
 ## Development
 

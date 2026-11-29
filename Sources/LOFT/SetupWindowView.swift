@@ -1,7 +1,7 @@
 import LOFTCore
 import SwiftUI
 
-/// Three tabs: disks and their prioritized routes, the account vault, and timings.
+/// Three tabs: the disks with their editor sheet, the account vault, and general settings.
 /// It renders purely from `SetupState`, so fixtures can draw every tab without a live system.
 /// Each tab sizes the window to its own content, so no tab carries another tab's empty space.
 struct SetupWindowView: View {
@@ -12,36 +12,40 @@ struct SetupWindowView: View {
     let actions: SetupActions
     let request: SettingsRequest?
     @State private var tab: Tab
-    /// Held here rather than in the Disks tab, so switching tabs never drops or reverts unsaved edits.
+    /// Held here rather than in the sheet, so the window can grow to fit the draft being edited.
     @State private var editor: DiskEditor
+    @State private var isEditingDisk = false
+    private let opensEditorOnAppear: Bool
 
     init(
         state: SetupState,
         actions: SetupActions = .inert,
         initialTab: Tab = .disks,
-        initialDisk: ProfileID? = nil,
+        editingDisk: ProfileID? = nil,
         request: SettingsRequest? = nil
     ) {
         self.state = state
         self.actions = actions
         self.request = request
-        let initial = SettingsRoute(tab: initialTab, disk: initialDisk ?? state.disks.first?.id)
-        let route = request?.target.route(from: initial, disks: state.disks.map(\.id)) ?? initial
+        let disks = state.disks.map(\.id)
+        let initial = SettingsRoute(tab: initialTab, editingDisk: editingDisk.flatMap { disks.contains($0) ? $0 : nil })
+        let route = request?.target.route(disks: disks) ?? initial
         _tab = State(initialValue: route.tab)
-        _editor = State(initialValue: DiskEditor(selection: route.disk, disks: state.disks))
+        _editor = State(initialValue: DiskEditor(selection: route.editingDisk, disks: state.disks))
+        opensEditorOnAppear = route.editingDisk != nil
     }
 
     var body: some View {
         TabView(selection: $tab) {
-            DisksTab(state: state, actions: actions, editor: $editor)
+            DisksTab(state: state, actions: actions, onEdit: openEditor)
                 .tabItem { Label("Disks", systemImage: "externaldrive") }
                 .tag(Tab.disks)
             AccountsTab(state: state, actions: actions)
                 .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
                 .tag(Tab.accounts)
-            TimingTab(state: state, actions: actions)
-                .tabItem { Label("Timing", systemImage: "timer") }
-                .tag(Tab.timing)
+            GeneralTab(state: state, actions: actions)
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(Tab.general)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if state.environment.hasProblem {
@@ -51,46 +55,76 @@ struct SetupWindowView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { FeedbackBar(feedback: state.feedback, isBusy: state.isSaving) }
-        .frame(size: Self.contentSize(for: tab, state: state, draftRoutes: editor.draft.routes.map(\.mountProtocol)))
+        .frame(size: Self.contentSize(for: tab, state: state, editingRoutes: isEditingDisk ? editor.draft.routes.map(\.mountProtocol) : nil))
+        .sheet(isPresented: $isEditingDisk) {
+            DiskEditorSheet(state: state, actions: actions, editor: $editor)
+        }
         .onChange(of: tab) { actions.clearFeedback() }
         .onChange(of: request?.id) { route(request) }
-        .onChange(of: state.disks.map(\.id)) { editor.disksChanged(state.disks) }
+        .onChange(of: state.disks.map(\.id)) { _, ids in diskListChanged(ids) }
         .onChange(of: editor.draft) { previous, current in actions.draftChanged(previous, current) }
-        .onAppear(perform: actions.resetRouteTests)
+        .onChange(of: isEditingDisk) { _, isOpen in if !isOpen { actions.resetRouteTests() } }
+        .onAppear {
+            actions.resetRouteTests()
+            if opensEditorOnAppear { isEditingDisk = true }
+        }
     }
 
+    /// An open editor is never replaced by a menu item, so its unsaved edits are not lost behind the user's back.
     private func route(_ request: SettingsRequest?) {
-        guard let request else { return }
-        let next = request.target.route(from: SettingsRoute(tab: tab, disk: editor.selection), disks: state.disks.map(\.id))
+        guard let request, !isEditingDisk else { return }
+        let next = request.target.route(disks: state.disks.map(\.id))
         tab = next.tab
-        editor.select(next.disk, in: state.disks)
+        if let disk = next.editingDisk { openEditor(disk) }
     }
 
-    /// The window size that fits a tab's content: wide enough for its longest row and only as
-    /// tall as its rows, so the Accounts list or a short disk never leaves an empty band below.
-    static func contentSize(for tab: Tab, state: SetupState, draftRoutes: [MountProtocol]) -> CGSize {
+    /// `nil` opens a "New Disk" draft.
+    private func openEditor(_ disk: ProfileID?) {
+        actions.clearFeedback()
+        editor = DiskEditor(selection: disk, disks: state.disks)
+        isEditingDisk = true
+    }
+
+    private func diskListChanged(_ ids: [ProfileID]) {
+        if isEditingDisk, let editing = editor.selection, !ids.contains(editing) { isEditingDisk = false }
+        editor.disksChanged(state.disks)
+    }
+
+    /// The window size that fits a tab's content: wide enough for its longest row and only as tall as
+    /// its rows, so a short list never leaves an empty band below. While the disk editor is open,
+    /// `editingRoutes` holds its draft's routes and the window grows to hold the sheet.
+    static func contentSize(for tab: Tab, state: SetupState, editingRoutes: [MountProtocol]? = nil) -> CGSize {
         let (width, height): (CGFloat, CGFloat) = switch tab {
         case .disks:
-            (500, Layout.disksBase + (draftRoutes.isEmpty ? Layout.noRoutes : draftRoutes.map(Layout.routeHeight).reduce(0, +)))
+            (500, Layout.disksBase + Layout.perDisk * CGFloat(max(state.disks.count, 1)))
         case .accounts:
             (460, Layout.accountsBase + Layout.perAccount * CGFloat(max(state.accounts.count, 1)))
-        case .timing:
-            (480, Layout.timingBase)
+        case .general:
+            (480, Layout.generalBase)
         }
         let banner = state.environment.hasProblem ? Layout.problemBanner : 0
         let feedback = state.feedback != nil || state.isSaving ? Layout.feedbackBar : 0
-        return CGSize(width: width, height: min(height + banner + feedback, Layout.maxHeight))
+        let content = min(height + banner + feedback, Layout.maxHeight)
+        guard tab == .disks, let editingRoutes else { return CGSize(width: width, height: content) }
+        let sheet = min(Layout.diskSheetHeight(editingRoutes) + Layout.sheetMargin, Layout.maxHeight)
+        return CGSize(width: max(width, Layout.diskSheetWidth + Layout.sheetMargin), height: max(content, sheet))
     }
 
     enum Layout {
-        static let disksBase: CGFloat = 358
-        static let noRoutes: CGFloat = 40
+        static let disksBase: CGFloat = 112
+        static let perDisk: CGFloat = 50
         static let accountsBase: CGFloat = 156
         static let perAccount: CGFloat = 46
-        static let timingBase: CGFloat = 600
+        static let generalBase: CGFloat = 700
         static let problemBanner: CGFloat = 36
         static let feedbackBar: CGFloat = 44
         static let maxHeight: CGFloat = 760
+
+        static let diskSheetWidth: CGFloat = 500
+        static let diskSheetBase: CGFloat = 330
+        static let noRoutes: CGFloat = 40
+        static let inlineError: CGFloat = 40
+        static let sheetMargin: CGFloat = 20
 
         /// Each route shows only Address and Account; the WebDAV scheme and FTP security pickers make its Address row taller.
         static func routeHeight(_ mountProtocol: MountProtocol) -> CGFloat {
@@ -98,6 +132,11 @@ struct SetupWindowView: View {
             case .smb: 90
             case .webDAV, .ftp: 94
             }
+        }
+
+        static func diskSheetHeight(_ routes: [MountProtocol], showsError: Bool = false) -> CGFloat {
+            let routeRows = routes.isEmpty ? noRoutes : routes.map(routeHeight).reduce(0, +)
+            return min(diskSheetBase + routeRows + (showsError ? inlineError : 0), maxHeight - sheetMargin)
         }
     }
 }
@@ -127,44 +166,144 @@ struct LiveSetupWindow: View {
 
 // MARK: - Disks
 
+/// Every configured disk with its status and routes; editing happens in `DiskEditorSheet`.
 private struct DisksTab: View {
+    let state: SetupState
+    let actions: SetupActions
+    let onEdit: (ProfileID?) -> Void
+    @State private var removal: DiskPresentation?
+
+    var body: some View {
+        Form {
+            Section {
+                if state.disks.isEmpty {
+                    Text(StatusText.noDisks)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(state.disks) { disk in
+                    diskRow(disk)
+                }
+            } header: {
+                Text("Disks")
+            } footer: {
+                HStack {
+                    Button("Add Disk", systemImage: "plus") { onEdit(nil) }
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(state.isSaving)
+        .confirmationDialog(
+            "Remove “\(removal?.name ?? "")” from the list?",
+            isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+            presenting: removal
+        ) { disk in
+            Button("Remove from List", role: .destructive) {
+                Task { _ = await actions.removeDisk(disk.id) }
+            }
+        } message: { _ in
+            Text("Files on the NAS and the cache on this Mac are kept.")
+        }
+    }
+
+    private func diskRow(_ disk: DiskPresentation) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(disk.name)
+                Text(disk.listSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(disk.listSubtitle)
+            }
+            Spacer(minLength: 8)
+            Button(disk.primaryAction.compactTitle) { actions.performPrimaryAction(disk.id) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+            Group {
+                Button("Edit", systemImage: "pencil") { onEdit(disk.id) }
+                    .help("Edit Disk")
+                Button("Delete", systemImage: "trash", role: .destructive) { removal = disk }
+                    .disabled(!disk.isIdle)
+                    .help(disk.removalHelp)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+        }
+    }
+}
+
+/// The volume name, folder, Keep connected choice and prioritized routes of one disk. A failed save
+/// is shown inside the sheet, where it is seen, rather than only in the window behind it.
+struct DiskEditorSheet: View {
     private static let newAccountTag = AccountID(rawValue: "new-account")!
 
+    @Environment(\.dismiss) private var dismiss
     let state: SetupState
     let actions: SetupActions
     @Binding var editor: DiskEditor
     @State private var accountRequest: AccountRequest?
-    @State private var isConfirmingRemoval = false
+    @State private var isSaving = false
+    @State private var hasFailedSave = false
 
     private var draft: DiskDraft {
         get { editor.draft }
         nonmutating set { editor.draft = newValue }
     }
 
-    private var selection: ProfileID? { editor.selection }
-
-    private var selectionBinding: Binding<ProfileID?> {
-        Binding(get: { editor.selection }, set: { editor.select($0, in: state.disks) })
+    private var editedDisk: DiskPresentation? {
+        editor.selection.flatMap { id in state.disks.first { $0.id == id } }
     }
 
-    private var selectedDisk: DiskPresentation? {
-        selection.flatMap { id in state.disks.first { $0.id == id } }
+    private var inlineError: String? {
+        SetupFeedback.inlineError(state.feedback, afterFailedSave: hasFailedSave)
     }
 
-    private var canRemove: Bool { selectedDisk?.isIdle ?? false }
+    static func title(isNew: Bool) -> String {
+        isNew ? "New Disk" : "Edit Disk"
+    }
+
+    static func saveHelp(for disk: DiskPresentation?) -> String {
+        disk?.isIdle == false ? "Safely disconnects, saves and reconnects" : ""
+    }
 
     var body: some View {
-        Form {
-            diskPicker
-            Section("General") {
-                TextField("Volume Name", text: $editor.draft.volumeName, prompt: Text("NAS"))
-                TextField("Folder", text: $editor.draft.folder, prompt: Text("Optional — all folders"))
+        VStack(alignment: .trailing, spacing: 0) {
+            Form {
+                generalSection
+                routesSection
             }
-            routesSection
+            .formStyle(.grouped)
+            .disableAutocorrection(true)
+            .disabled(state.isSaving)
+            if let inlineError {
+                Label(inlineError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .accessibilityAddTraits(.isStaticText)
+            }
+            HStack {
+                if isSaving { ProgressView().controlSize(.small) }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isSaving || state.isSaving)
+                    .help(Self.saveHelp(for: editedDisk))
+            }
+            .padding()
         }
-        .formStyle(.grouped)
-        .disableAutocorrection(true)
-        .disabled(state.isSaving)
+        .frame(
+            width: SetupWindowView.Layout.diskSheetWidth,
+            height: SetupWindowView.Layout.diskSheetHeight(draft.routes.map(\.mountProtocol), showsError: inlineError != nil)
+        )
         .sheet(item: $accountRequest) { request in
             AccountEditorSheet(draft: AccountDraft(), hasStoredPassword: false, feedback: state.feedback) { account, password in
                 guard let id = await actions.saveAccount(account, password) else { return false }
@@ -174,59 +313,28 @@ private struct DisksTab: View {
                 return true
             }
         }
-        .confirmationDialog("Remove “\(selectedDisk?.name ?? "")” from the list?", isPresented: $isConfirmingRemoval) {
-            Button("Remove from List", role: .destructive) {
-                guard let id = selection else { return }
-                Task { _ = await actions.removeDisk(id) }
-            }
-        } message: {
-            Text("Files on the NAS and the cache on this Mac are kept.")
-        }
+        .onDisappear { SettingsWindowFocus.keepForward() }
     }
 
-    private var diskPicker: some View {
+    private var generalSection: some View {
         Section {
-            HStack(spacing: 10) {
-                Picker("Disk", selection: selectionBinding) {
-                    ForEach(state.disks) { disk in
-                        Text(disk.name).tag(Optional(disk.id))
-                    }
-                    Divider()
-                    Text("New Disk").tag(ProfileID?.none)
-                }
-                Button("Add Disk", systemImage: "plus") { editor.select(nil, in: state.disks) }
-                    .disabled(selection == nil)
-                    .help("Add Disk")
-                Button("Remove Disk", systemImage: "minus", role: .destructive) { isConfirmingRemoval = true }
-                    .disabled(!canRemove)
-                    .help(selectedDisk == nil || canRemove ? "Remove Disk" : "Safely disconnect before removing")
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            statusRow
-        }
-    }
-
-    private var statusRow: some View {
-        LabeledContent("Status") {
-            HStack(spacing: 10) {
-                Text(selectedDisk?.headline ?? "Not saved yet")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let disk = selectedDisk {
-                    Button(disk.primaryAction.title) { actions.performPrimaryAction(disk.id) }
-                        .controlSize(.small)
-                        .fixedSize()
-                }
-            }
+            TextField("Volume Name", text: $editor.draft.volumeName, prompt: Text("NAS"))
+            TextField("Folder", text: $editor.draft.folder, prompt: Text("Optional — all folders"))
+            Toggle("Keep connected", isOn: $editor.draft.keepConnected)
+                .help(StatusText.keepConnectedHelp)
+        } header: {
+            Text(Self.title(isNew: draft.isNew))
+        } footer: {
+            Text(draft.keepConnected ? StatusText.keepConnectedHelp : StatusText.staysDisconnectedHelp)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
     private var routesSection: some View {
         Section {
             if draft.routes.isEmpty {
-                Text("Add an SMB or WebDAV route.")
+                Text("Add an SMB, WebDAV or FTP route.")
                     .foregroundStyle(.secondary)
             }
             ForEach($editor.draft.routes) { $route in
@@ -249,7 +357,7 @@ private struct DisksTab: View {
         } header: {
             Text("Routes — Tried Top to Bottom")
         } footer: {
-            HStack(alignment: .firstTextBaseline) {
+            HStack {
                 Menu("Add Route") {
                     Button("SMB") { draft.addRoute(.smb, accountID: state.accounts.first?.id) }
                     Button("WebDAV") { draft.addRoute(.webDAV, accountID: state.accounts.first?.id) }
@@ -257,10 +365,6 @@ private struct DisksTab: View {
                 }
                 .fixedSize()
                 Spacer()
-                Button("Save", action: save)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(state.isSaving)
-                    .help(selectedDisk?.isIdle == false ? "Safely disconnects, saves and reconnects" : "")
             }
             .padding(.top, 4)
         }
@@ -271,9 +375,17 @@ private struct DisksTab: View {
     private func save() {
         let submitted = draft
         let editor = $editor
+        isSaving = true
+        hasFailedSave = false
         Task {
-            if let saved = await actions.saveDisk(submitted) {
+            let saved = await actions.saveDisk(submitted)
+            isSaving = false
+            SettingsWindowFocus.keepForward()
+            if let saved {
                 editor.wrappedValue.didSave(saved)
+                dismiss()
+            } else {
+                hasFailedSave = true
             }
         }
     }
@@ -531,8 +643,7 @@ struct AccountEditorSheet: View {
     }
 
     static func inlineError(_ feedback: SetupFeedback?, afterFailedSave hasFailedSave: Bool) -> String? {
-        guard hasFailedSave, let feedback, feedback.isError else { return nil }
-        return feedback.text
+        SetupFeedback.inlineError(feedback, afterFailedSave: hasFailedSave)
     }
 
     var body: some View {
@@ -592,9 +703,9 @@ struct AccountEditorSheet: View {
     }
 }
 
-// MARK: - Timing
+// MARK: - General
 
-private struct TimingTab: View {
+private struct GeneralTab: View {
     let state: SetupState
     let actions: SetupActions
     @State private var timing: TimingPolicy
@@ -607,6 +718,11 @@ private struct TimingTab: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Launch at Login", isOn: launchAtLogin)
+            } header: {
+                Text("Startup")
+            }
             Section {
                 SecondsStepper(title: "Initial retry delay", value: $timing.retryInitialDelaySeconds, range: TimingPolicy.retryInitialDelayRange)
                 SecondsStepper(title: "Max retry delay", value: $timing.retryMaxDelaySeconds, range: TimingPolicy.retryMaxDelayRange, step: 10)
@@ -641,6 +757,10 @@ private struct TimingTab: View {
         }
         .formStyle(.grouped)
         .onChange(of: state.timing) { timing = state.timing }
+    }
+
+    private var launchAtLogin: Binding<Bool> {
+        Binding(get: { state.isLaunchAtLoginEnabled }, set: { actions.setLaunchAtLogin($0) })
     }
 }
 

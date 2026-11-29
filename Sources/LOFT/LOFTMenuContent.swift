@@ -2,7 +2,7 @@ import LOFTCore
 import SwiftUI
 
 /// The menu bar dropdown: every disk under a one-line `Name · Status` header, then the entries
-/// that open settings exactly where they point, then Launch at Login and Quit.
+/// that open settings exactly where they point, then Quit.
 struct LOFTMenuContent: View {
     let state: MenuState
     let actions: MenuActions
@@ -48,13 +48,14 @@ struct LOFTMenuContent: View {
             }
             .pickerStyle(.menu)
         }
+        Button(DiskPresentation.editMenuTitle) { openSettings(.editDisk(disk.id)) }
     }
 
     private var updateItems: some View {
         ForEach(state.updateItems) { item in
             Button(item.title) {
                 if item.action == .openSettings {
-                    openSettings(.timing)
+                    openSettings(.general)
                 } else {
                     actions.performUpdateAction(item.action)
                 }
@@ -69,9 +70,7 @@ struct LOFTMenuContent: View {
         }
     }
 
-    @ViewBuilder
     private var appItems: some View {
-        Toggle("Launch at Login", isOn: Binding(get: { state.isLaunchAtLoginEnabled }, set: { actions.setLaunchAtLogin($0) }))
         Button("Quit LOFT") { actions.quit() }
             .keyboardShortcut("q")
     }

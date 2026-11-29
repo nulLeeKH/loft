@@ -107,7 +107,7 @@ struct MenuSummaryTests {
     @Test func attentionNamesTheAffectedDisks() {
         var archive = PreviewFixtures.archiveOffline
         archive.snapshot.state = .needsAttention(.retriesExhausted(lastFailure: .timedOut))
-        let state = MenuState(disks: [archive, PreviewFixtures.homeConnected], isLaunchAtLoginEnabled: false, setupNeedsAttention: false)
+        let state = MenuState(disks: [archive, PreviewFixtures.homeConnected], setupNeedsAttention: false)
         #expect(state.headline == "Needs attention: Archive")
         #expect(state.icon == .needsAttention)
     }
@@ -215,12 +215,44 @@ struct UpdateFailurePresentationTests {
     }
 }
 
-struct TimingTabTests {
-    @Test func timingNoLongerOffersAPeriodicPriorityCheck() throws {
-        let source = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/LOFT/SetupWindowView.swift"), encoding: .utf8)
+struct GeneralTabTests {
+    static func source(_ file: String) throws -> String {
+        try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/LOFT/\(file)"), encoding: .utf8)
+    }
+
+    @Test func generalNoLongerOffersAPeriodicPriorityCheck() throws {
+        let source = try Self.source("SetupWindowView.swift")
         #expect(!source.contains("Check higher priority"))
         #expect(!source.contains("Priority Return"))
         #expect(source.contains("Button(\"FTP\")"))
+    }
+
+    @Test func theThirdTabIsGeneralAndHoldsLaunchAtLogin() throws {
+        let source = try Self.source("SetupWindowView.swift")
+        #expect(SettingsTab.allCases == [.disks, .accounts, .general])
+        #expect(source.contains("Label(\"General\", systemImage: \"gearshape\")"))
+        #expect(!source.contains("Label(\"Timing\""))
+        #expect(source.contains("Toggle(\"Launch at Login\""))
+    }
+
+    @Test func theMenuBarNoLongerOffersLaunchAtLogin() throws {
+        let source = try Self.source("LOFTMenuContent.swift")
+        #expect(!source.contains("Launch at Login"))
+        #expect(source.contains("Quit LOFT"))
+    }
+
+    @MainActor
+    @Test func launchAtLoginIsPartOfTheGeneralTab() {
+        #expect(!PreviewFixtures.setup.isLaunchAtLoginEnabled)
+        var enabled = PreviewFixtures.setup
+        enabled.isLaunchAtLoginEnabled = true
+        var recorded: [Bool] = []
+        var actions = SetupActions.inert
+        actions.setLaunchAtLogin = { recorded.append($0) }
+        let general = SetupWindowView(state: enabled, actions: actions, initialTab: .general)
+        #expect(ImageRenderer(content: general).nsImage != nil)
+        actions.setLaunchAtLogin(false)
+        #expect(recorded == [false])
     }
 }
 
@@ -582,7 +614,7 @@ struct PreviewFixtureTests {
                 #expect(renderer.nsImage != nil)
             }
         }
-        for target in [SettingsTarget.disks, .accounts, .timing] {
+        for target in [SettingsTarget.disks, .editDisk(PreviewFixtures.home.id), .accounts, .general] {
             let routed = SetupWindowView(state: PreviewFixtures.setup, request: SettingsRequest(target: target))
             #expect(ImageRenderer(content: routed).nsImage != nil)
         }
@@ -601,7 +633,7 @@ struct MenuLayoutTests {
     @Test func settingsEntriesOpenWhereTheyPoint() {
         let items = PreviewFixtures.singleDiskMenu.settingsItems
         #expect(items.map(\.title) == ["Manage Disks…", "Accounts…", "Settings…"])
-        #expect(items.map(\.target) == [.disks, .accounts, .timing])
+        #expect(items.map(\.target) == [.disks, .accounts, .general])
         #expect(items.map(\.shortcut) == [nil, nil, ","])
     }
 
@@ -614,47 +646,55 @@ struct MenuLayoutTests {
 
 struct SettingsRoutingTests {
     static let home = PreviewFixtures.home.id
-    static let current = SettingsRoute(tab: .timing, disk: home)
-
     static let archive = PreviewFixtures.archive.id
     static let disks = [archive, home]
 
-    @Test func manageDisksOpensTheFirstDiskOrANewDiskDraft() {
-        let fresh = SettingsRoute(tab: .timing, disk: nil)
-        #expect(SettingsTarget.disks.route(from: fresh, disks: Self.disks) == SettingsRoute(tab: .disks, disk: Self.archive))
-        #expect(SettingsTarget.disks.route(from: fresh, disks: []) == SettingsRoute(tab: .disks, disk: nil))
+    @Test func manageDisksOpensTheListWithoutAnEditor() {
+        #expect(SettingsTarget.disks.route(disks: Self.disks) == SettingsRoute(tab: .disks, editingDisk: nil))
+        #expect(SettingsTarget.disks.route(disks: []) == SettingsRoute(tab: .disks, editingDisk: nil))
     }
 
-    @Test func manageDisksStaysOnTheDiskBeingEdited() {
-        #expect(SettingsTarget.disks.route(from: Self.current, disks: Self.disks) == SettingsRoute(tab: .disks, disk: Self.home))
-        let removed = SettingsRoute(tab: .accounts, disk: ProfileID(rawValue: "gone")!)
-        #expect(SettingsTarget.disks.route(from: removed, disks: Self.disks) == SettingsRoute(tab: .disks, disk: Self.archive))
+    @Test func editDiskOpensTheEditorOfThatDisk() {
+        #expect(SettingsTarget.editDisk(Self.home).route(disks: Self.disks) == SettingsRoute(tab: .disks, editingDisk: Self.home))
     }
 
-    @Test func accountsOpensTheAccountsTabAndKeepsTheSelectedDisk() {
-        #expect(SettingsTarget.accounts.route(from: Self.current, disks: Self.disks) == SettingsRoute(tab: .accounts, disk: Self.home))
+    @Test func editingADiskThatIsGoneOpensOnlyTheList() {
+        let gone = ProfileID(rawValue: "gone")!
+        #expect(SettingsTarget.editDisk(gone).route(disks: Self.disks) == SettingsRoute(tab: .disks, editingDisk: nil))
     }
 
-    @Test func settingsOpensTheTimingTab() {
-        let onDisks = SettingsRoute(tab: .disks, disk: Self.home)
-        #expect(SettingsTarget.timing.route(from: onDisks, disks: Self.disks) == SettingsRoute(tab: .timing, disk: Self.home))
+    @Test func accountsOpensTheAccountsTab() {
+        #expect(SettingsTarget.accounts.route(disks: Self.disks) == SettingsRoute(tab: .accounts))
+    }
+
+    @Test func settingsOpensTheGeneralTab() {
+        #expect(SettingsTarget.general.route(disks: Self.disks) == SettingsRoute(tab: .general))
     }
 
     @Test func pressingTheSameItemTwiceRoutesAgain() {
         #expect(SettingsRequest(target: .disks) != SettingsRequest(target: .disks))
+        #expect(SettingsRequest(target: .editDisk(Self.home)) != SettingsRequest(target: .editDisk(Self.home)))
+    }
+
+    @Test func everyDiskSectionInTheMenuOffersEditDisk() throws {
+        let source = try GeneralTabTests.source("LOFTMenuContent.swift")
+        #expect(DiskPresentation.editMenuTitle == "Edit Disk…")
+        #expect(source.contains("Button(DiskPresentation.editMenuTitle) { openSettings(.editDisk(disk.id)) }"))
     }
 }
 
 @MainActor
 struct SettingsWindowSizeTests {
-    static func size(_ tab: SettingsTab, _ state: SetupState = PreviewFixtures.setup, routes: [MountProtocol] = [.smb, .webDAV]) -> CGSize {
-        SetupWindowView.contentSize(for: tab, state: state, draftRoutes: routes)
+    typealias Layout = SetupWindowView.Layout
+
+    static func size(_ tab: SettingsTab, _ state: SetupState = PreviewFixtures.setup, editing routes: [MountProtocol]? = nil) -> CGSize {
+        SetupWindowView.contentSize(for: tab, state: state, editingRoutes: routes)
     }
 
     @Test func eachTabHasItsOwnCompactWidth() {
         #expect(Self.size(.disks).width == 500)
         #expect(Self.size(.accounts).width == 460)
-        #expect(Self.size(.timing).width == 480)
+        #expect(Self.size(.general).width == 480)
     }
 
     @Test func accountsIsOnlyAsTallAsItsList() {
@@ -662,38 +702,144 @@ struct SettingsWindowSizeTests {
         #expect(two <= 340)
         var three = PreviewFixtures.setup
         three.accounts.append(StoredAccount(id: AccountID(rawValue: "account-third")!, label: "Third", username: "third"))
-        #expect(Self.size(.accounts, three).height == two + SetupWindowView.Layout.perAccount)
+        #expect(Self.size(.accounts, three).height == two + Layout.perAccount)
     }
 
-    @Test func disksGrowWithTheirRoutes() {
-        let none = Self.size(.disks, routes: []).height
-        let webDAV = Self.size(.disks, routes: [.webDAV]).height
-        let both = Self.size(.disks, routes: [.webDAV, .smb]).height
-        #expect(none < webDAV && webDAV < both)
-        #expect(both <= 640)
+    @Test func theDisksListIsOnlyAsTallAsItsRows() {
+        let two = Self.size(.disks).height
+        #expect(two <= 260)
+        var three = PreviewFixtures.setup
+        three.disks.append(DiskPresentation(profile: PreviewFixtures.home, snapshot: Snapshot()))
+        #expect(Self.size(.disks, three).height == two + Layout.perDisk)
+        var none = PreviewFixtures.setup
+        none.disks = []
+        #expect(Self.size(.disks, none).height == Self.size(.disks, PreviewFixtures.setupWithProblems).height - Layout.problemBanner - Layout.feedbackBar)
     }
 
-    @Test func timingIsCompactAndOnlyAMissingRcloneAddsABanner() {
-        let healthy = Self.size(.timing).height
-        #expect((580...620).contains(healthy))
+    @Test func theWindowGrowsToHoldTheEditorSheetAndItsRoutes() {
+        let list = Self.size(.disks)
+        let none = Self.size(.disks, editing: [])
+        let webDAV = Self.size(.disks, editing: [.webDAV])
+        let both = Self.size(.disks, editing: [.webDAV, .smb])
+        #expect(list.height < none.height && none.height < webDAV.height && webDAV.height < both.height)
+        #expect(both.height == Layout.diskSheetHeight([.webDAV, .smb]) + Layout.sheetMargin)
+        #expect(both.height <= 640)
+        #expect(both.width >= Layout.diskSheetWidth)
+        #expect(Self.size(.accounts, editing: [.smb]) == Self.size(.accounts))
+    }
+
+    @Test func aFailedSaveMakesRoomForItsErrorInsideTheSheet() {
+        let quiet = Layout.diskSheetHeight([.smb])
+        #expect(Layout.diskSheetHeight([.smb], showsError: true) == quiet + Layout.inlineError)
+        #expect(Layout.diskSheetHeight(Array(repeating: .ftp, count: 9)) == Layout.maxHeight - Layout.sheetMargin)
+    }
+
+    @Test func generalIsCompactAndOnlyAMissingRcloneAddsABanner() {
+        let healthy = Self.size(.general).height
+        #expect((660...720).contains(healthy))
         var broken = PreviewFixtures.setup
         broken.environment = PreviewFixtures.brokenEnvironment
-        #expect(Self.size(.timing, broken).height == healthy + SetupWindowView.Layout.problemBanner)
-        #expect(Self.size(.accounts, broken).height == Self.size(.accounts).height + SetupWindowView.Layout.problemBanner)
+        #expect(Self.size(.general, broken).height == healthy + Layout.problemBanner)
+        #expect(Self.size(.accounts, broken).height == Self.size(.accounts).height + Layout.problemBanner)
     }
 
     @Test func feedbackGetsItsOwnRoomAndNothingOutgrowsTheCap() {
         var state = PreviewFixtures.setup
         let quiet = Self.size(.accounts, state).height
         state.feedback = SetupFeedback(text: "Saved.", isError: false)
-        #expect(Self.size(.accounts, state).height == quiet + SetupWindowView.Layout.feedbackBar)
-        let crowded = Self.size(.disks, state, routes: Array(repeating: .smb, count: 8))
-        #expect(crowded.height == SetupWindowView.Layout.maxHeight)
+        #expect(Self.size(.accounts, state).height == quiet + Layout.feedbackBar)
+        let crowded = Self.size(.disks, state, editing: Array(repeating: .smb, count: 8))
+        #expect(crowded.height == Layout.maxHeight)
     }
 
     @Test func onlyAMissingRcloneIsAProblem() {
         #expect(!PreviewFixtures.healthyEnvironment.hasProblem)
         #expect(PreviewFixtures.brokenEnvironment.hasProblem)
+    }
+}
+
+@MainActor
+struct DisksListTests {
+    @Test func eachRowNamesItsStatusAndRoutesInOneLine() {
+        #expect(PreviewFixtures.homeConnected.listSubtitle == "Connected via SMB · SMB, WebDAV")
+        #expect(PreviewFixtures.archiveOffline.listSubtitle == "Offline · WebDAV")
+        let three = NASProfile(
+            id: ProfileID(rawValue: "three")!,
+            displayName: "Three",
+            routes: [PreviewFixtures.homeSMB, PreviewFixtures.homeWebDAV, FTPPresentationTests.ftpRoute],
+            modePreference: .automatic
+        )
+        let disk = DiskPresentation(profile: three, snapshot: Snapshot(configuredRoutes: three.configuredRoutes))
+        #expect(disk.listSubtitle == "Offline · SMB, WebDAV, FTP")
+    }
+
+    @Test func theRowActionIsShortAndMatchesTheMenu() {
+        #expect(PreviewFixtures.homeConnected.primaryAction.compactTitle == "Disconnect")
+        #expect(PreviewFixtures.archiveOffline.primaryAction.compactTitle == "Connect")
+        #expect(PrimaryAction.retry.compactTitle == "Retry")
+    }
+
+    @Test func onlyAnIdleDiskCanBeDeleted() {
+        #expect(PreviewFixtures.archiveOffline.isIdle)
+        #expect(PreviewFixtures.archiveOffline.removalHelp == "Delete Disk")
+        #expect(!PreviewFixtures.homeUploading.isIdle)
+        #expect(PreviewFixtures.homeUploading.removalHelp == "Safely disconnect before deleting")
+    }
+
+    @Test func theEmptyListInvitesTheFirstDisk() {
+        #expect(StatusText.noDisks == "No disks yet. Add a NAS disk to mount it from the menu bar.")
+        var empty = PreviewFixtures.setup
+        empty.disks = []
+        #expect(ImageRenderer(content: SetupWindowView(state: empty, initialTab: .disks)).nsImage != nil)
+    }
+
+    @Test func theEditorSheetRendersForANewAndAnExistingDisk() {
+        for selection in [nil, PreviewFixtures.home.id] {
+            let editor = DiskEditor(selection: selection, disks: PreviewFixtures.setup.disks)
+            let sheet = DiskEditorSheet(state: PreviewFixtures.setup, actions: .inert, editor: .constant(editor))
+            #expect(ImageRenderer(content: sheet).nsImage != nil)
+        }
+        #expect(DiskEditorSheet.title(isNew: true) == "New Disk")
+        #expect(DiskEditorSheet.title(isNew: false) == "Edit Disk")
+        #expect(DiskEditorSheet.saveHelp(for: PreviewFixtures.homeConnected) == "Safely disconnects, saves and reconnects")
+        #expect(DiskEditorSheet.saveHelp(for: nil).isEmpty)
+    }
+
+    @Test func anEditRequestOpensTheWindowOnTheDisksTab() {
+        let request = SettingsRequest(target: .editDisk(PreviewFixtures.home.id))
+        let window = SetupWindowView(state: PreviewFixtures.setup, initialTab: .general, request: request)
+        #expect(ImageRenderer(content: window).nsImage != nil)
+        #expect(request.target.route(disks: PreviewFixtures.setup.disks.map(\.id)).tab == .disks)
+    }
+}
+
+@MainActor
+struct KeepConnectedDraftTests {
+    @Test func aNewDiskKeepsConnectedByDefault() {
+        #expect(DiskDraft().keepConnected)
+        #expect(DiskEditor(selection: nil, disks: []).draft.keepConnected)
+    }
+
+    @Test func anExistingDiskStartsFromItsStoredChoice() {
+        var disconnected = PreviewFixtures.archiveOffline
+        disconnected.keepConnected = false
+        #expect(!DiskEditor(selection: disconnected.id, disks: [disconnected]).draft.keepConnected)
+        #expect(DiskEditor(selection: PreviewFixtures.home.id, disks: [PreviewFixtures.homeConnected]).draft.keepConnected)
+    }
+
+    @Test func aSaveKeepsTheChoiceTheUserMade() {
+        var editor = DiskEditor(selection: nil, disks: [])
+        editor.draft.keepConnected = false
+        editor.didSave(PreviewFixtures.archive)
+        #expect(!editor.draft.keepConnected)
+        #expect(editor.selection == PreviewFixtures.archive.id)
+    }
+
+    @Test func aDisconnectedSaveSaysSo() {
+        let summary = LOFTViewModel.saveSummary([(PreviewFixtures.archiveWebDAV.id, .ok)], profile: PreviewFixtures.archive, keepConnected: false)
+        #expect(summary.hasPrefix("Saved “Archive” (disconnected)."))
+        let connected = LOFTViewModel.saveSummary([(PreviewFixtures.archiveWebDAV.id, .ok)], profile: PreviewFixtures.archive, keepConnected: true)
+        #expect(!connected.contains("disconnected"))
     }
 }
 

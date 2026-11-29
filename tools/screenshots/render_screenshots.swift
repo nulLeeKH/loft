@@ -20,7 +20,7 @@ enum ScreenshotRenderer {
         renderMenu(to: output.appending(path: "menubar.png"))
         renderSetup(tab: .disks, to: output.appending(path: "settings-disks.png"))
         renderSetup(tab: .accounts, to: output.appending(path: "settings-accounts.png"))
-        renderSetup(tab: .timing, to: output.appending(path: "settings-timing.png"))
+        renderSetup(tab: .general, to: output.appending(path: "settings-general.png"))
     }
 
     // MARK: Scenes
@@ -41,7 +41,7 @@ enum ScreenshotRenderer {
     }
 
     static func renderSetup(tab: SetupWindowView.Tab, to file: URL) {
-        let view = SetupWindowView(state: ShowcaseFixtures.setup, initialTab: tab, initialDisk: ShowcaseFixtures.archive.id)
+        let view = SetupWindowView(state: ShowcaseFixtures.setup, initialTab: tab)
         let hosting = NSHostingView(rootView: view)
         let size = hosting.fittingSize
         hosting.frame.size = size
@@ -269,7 +269,7 @@ private enum ShowcaseFixtures {
         snapshot: Snapshot(configuredRoutes: archive.configuredRoutes, lastGoodRoute: archiveWebDAV.id)
     )
 
-    static let menu = MenuState(disks: [studioConnected, archiveStandby], isLaunchAtLoginEnabled: true, setupNeedsAttention: false)
+    static let menu = MenuState(disks: [studioConnected, archiveStandby], setupNeedsAttention: false)
 
     static let setup = SetupState(
         disks: [studioConnected, archiveStandby],
@@ -277,6 +277,7 @@ private enum ShowcaseFixtures {
         accountsWithPassword: [admin.id, backup.id],
         timing: .standard,
         environment: EnvironmentStatus(isRcloneAvailable: true),
+        isLaunchAtLoginEnabled: true,
         routeTests: passedRouteTest(archiveWebDAV.id),
         updates: UpdatePresentation(stage: .upToDate, mode: .notifyOnly, currentVersion: AppInfo.unbundledVersion)
     )

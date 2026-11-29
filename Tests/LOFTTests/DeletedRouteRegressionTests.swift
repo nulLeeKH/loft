@@ -179,6 +179,91 @@ final class LOFTViewModelSaveTests {
         #expect(DiskEditor(selection: saved.id, disks: relaunched.disks).draft.routes.map(\.id) == [smb])
         await relaunched.prepareForTermination()
     }
+
+    private func savedAccount(in model: LOFTViewModel) async throws -> AccountID {
+        var account = AccountDraft()
+        account.username = "owner"
+        return try #require(await model.saveAccount(account, password: Array("test-only".utf8)))
+    }
+
+    private func closedPortDraft(_ name: String, account: AccountID) -> DiskDraft {
+        var draft = DiskDraft()
+        draft.volumeName = name
+        draft.addRoute(.smb, accountID: account)
+        draft.routes[0].address = "127.0.0.1:1"
+        return draft
+    }
+
+    private func intent(of id: ProfileID, in model: LOFTViewModel) async throws -> Intent {
+        for _ in 0..<50 {
+            if let disk = model.disks.first(where: { $0.id == id }), disk.snapshot.state != .connecting { return disk.snapshot.intent }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try #require(model.disks.first { $0.id == id }).snapshot.intent
+    }
+
+    @Test func aNewDiskSavedWithKeepConnectedOffStaysDisconnectedAcrossRelaunch() async throws {
+        let model = try makeModel()
+        var draft = closedPortDraft("Studio", account: try await savedAccount(in: model))
+        draft.keepConnected = false
+        let saved = try #require(await model.saveDisk(draft))
+
+        #expect(!model.autoConnect(for: saved.id))
+        #expect(model.disks.first { $0.id == saved.id }?.keepConnected == false)
+        #expect(try await intent(of: saved.id, in: model) != .stayConnected)
+        #expect(model.disks.first { $0.id == saved.id }?.snapshot.isMounted == false)
+        #expect(model.setupState.feedback?.text.hasPrefix("Saved “Studio” (disconnected).") == true)
+        #expect(!DiskEditor(selection: saved.id, disks: model.disks).draft.keepConnected)
+        await model.prepareForTermination()
+
+        let relaunched = try makeModel()
+        relaunched.launch()
+        #expect(!relaunched.autoConnect(for: saved.id))
+        #expect(relaunched.disks.first { $0.id == saved.id }?.keepConnected == false)
+        #expect(!DiskEditor(selection: saved.id, disks: relaunched.disks).draft.keepConnected)
+        await relaunched.prepareForTermination()
+    }
+
+    @Test func savingADisconnectedDiskNeverReconnectsIt() async throws {
+        let model = try makeModel()
+        let saved = try #require(await model.saveDisk(closedPortDraft("Studio", account: try await savedAccount(in: model))))
+        #expect(model.autoConnect(for: saved.id))
+        #expect(model.disks.first { $0.id == saved.id }?.keepConnected == true)
+
+        var editor = DiskEditor(selection: saved.id, disks: model.disks)
+        #expect(editor.draft.keepConnected)
+        editor.draft.keepConnected = false
+        let disconnected = try #require(await model.saveDisk(editor.draft))
+        #expect(!model.autoConnect(for: disconnected.id))
+        #expect(try await intent(of: saved.id, in: model) != .stayConnected)
+
+        var reopened = DiskEditor(selection: saved.id, disks: model.disks)
+        #expect(!reopened.draft.keepConnected)
+        reopened.draft.folder = "projects"
+        let resaved = try #require(await model.saveDisk(reopened.draft))
+        #expect(resaved.folder == "projects")
+        #expect(!model.autoConnect(for: saved.id))
+        #expect(try await intent(of: saved.id, in: model) != .stayConnected)
+        await model.prepareForTermination()
+
+        let relaunched = try makeModel()
+        relaunched.launch()
+        #expect(!relaunched.autoConnect(for: saved.id))
+        await relaunched.prepareForTermination()
+    }
+
+    @Test func connectAndDisconnectAreRememberedForTheEditor() async throws {
+        let model = try makeModel()
+        var draft = closedPortDraft("Studio", account: try await savedAccount(in: model))
+        draft.keepConnected = false
+        let saved = try #require(await model.saveDisk(draft))
+        _ = try await intent(of: saved.id, in: model)
+
+        model.performPrimaryAction(for: saved.id)
+        #expect(model.autoConnect(for: saved.id))
+        #expect(DiskEditor(selection: saved.id, disks: model.disks).draft.keepConnected)
+        await model.prepareForTermination()
+    }
 }
 
 enum VendoredRcloneBinary {

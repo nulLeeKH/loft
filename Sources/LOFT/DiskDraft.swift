@@ -127,17 +127,22 @@ struct DiskDraft: Equatable {
     var folder = ""
     var routes: [RouteDraft] = []
     var mode: ModePreference = .automatic
+    /// The stored Connect or Disconnect choice. A new disk connects unless this is turned off before saving.
+    var keepConnected = true
 
     init() {}
 
-    init(_ profile: NASProfile) {
+    init(_ profile: NASProfile, keepConnected: Bool = true) {
         existingID = profile.id
+        self.keepConnected = keepConnected
         volumeName = profile.displayName
         routes = profile.routes.map(RouteDraft.init)
         let savedFolder = routes.map(\.savedFolder).first(where: { !$0.isEmpty }) ?? ""
         folder = profile.folder.isEmpty ? savedFolder : profile.folder
         mode = profile.effectiveModePreference
     }
+
+    var isNew: Bool { existingID == nil }
 
     var normalizedFolder: String {
         folder.split(whereSeparator: { $0 == "/" || $0 == "\\" })

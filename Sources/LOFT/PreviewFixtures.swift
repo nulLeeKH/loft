@@ -50,9 +50,9 @@ enum PreviewFixtures {
         snapshot: Snapshot(configuredRoutes: archive.configuredRoutes)
     )
 
-    static let singleDiskMenu = MenuState(disks: [homeConnected], isLaunchAtLoginEnabled: true, setupNeedsAttention: false)
-    static let multiDiskMenu = MenuState(disks: [archiveOffline, homeUploading], isLaunchAtLoginEnabled: true, setupNeedsAttention: false)
-    static let emptyMenu = MenuState(disks: [], isLaunchAtLoginEnabled: false, setupNeedsAttention: true)
+    static let singleDiskMenu = MenuState(disks: [homeConnected], setupNeedsAttention: false)
+    static let multiDiskMenu = MenuState(disks: [archiveOffline, homeUploading], setupNeedsAttention: false)
+    static let emptyMenu = MenuState(disks: [], setupNeedsAttention: true)
 
     static let healthyEnvironment = EnvironmentStatus(isRcloneAvailable: true)
     static let brokenEnvironment = EnvironmentStatus(isRcloneAvailable: false)

@@ -6,7 +6,7 @@ import LOFTCore
 enum AppInfo {
     static let credit = "Built by BURGESS1977™"
     /// The version `build_app.sh` stamps by default, shown when running outside an app bundle.
-    static let unbundledVersion = "0.1.2"
+    static let unbundledVersion = "0.1.3"
 
     static func version(in bundle: Bundle = .main) -> String {
         bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? unbundledVersion
@@ -18,6 +18,12 @@ enum AppInfo {
 struct SetupFeedback: Equatable {
     var text: String
     var isError: Bool
+
+    /// What an editor sheet shows inside itself: only the error of its own failed save.
+    static func inlineError(_ feedback: SetupFeedback?, afterFailedSave hasFailedSave: Bool) -> String? {
+        guard hasFailedSave, let feedback, feedback.isError else { return nil }
+        return feedback.text
+    }
 }
 
 enum PrimaryAction: Equatable {
@@ -42,17 +48,32 @@ enum PrimaryAction: Equatable {
         case .retry: "Retry"
         }
     }
+
+    /// The shorter label of the Disks list, where the row already names the disk.
+    var compactTitle: String {
+        switch self {
+        case .connect: "Connect"
+        case .disconnect: "Disconnect"
+        case .retry: "Retry"
+        }
+    }
 }
 
 struct DiskPresentation: Identifiable, Equatable {
     var profile: NASProfile
     var snapshot: Snapshot
+    /// The stored Connect or Disconnect choice, which survives relaunches.
+    var keepConnected = true
 
     var id: ProfileID { profile.id }
     var name: String { profile.displayName }
     var headline: String { StatusText.headline(for: snapshot, routes: profile.routes) }
     /// The disk's one-line menu header, such as `Studio NAS · Connected via SMB`.
     var menuTitle: String { "\(name) · \(headline)" }
+    /// The routes in the order they are tried, such as `SMB, WebDAV`.
+    var routeSummary: String { profile.routes.map { StatusText.routeName($0.id, in: profile.routes) }.joined(separator: ", ") }
+    /// The Disks list's second line, such as `Connected via SMB · SMB, WebDAV`.
+    var listSubtitle: String { routeSummary.isEmpty ? headline : "\(headline) · \(routeSummary)" }
     var icon: MenuBarIcon { MenuBarIcon(snapshot.state) }
     var primaryAction: PrimaryAction { PrimaryAction(snapshot) }
     var canOpenInFinder: Bool { snapshot.isMounted }
@@ -72,6 +93,10 @@ struct DiskPresentation: Identifiable, Equatable {
     var isIdle: Bool { !snapshot.isMounted && snapshot.operation == nil }
 
     var isBusyForUpdate: Bool { snapshot.isBusyForUpdate }
+
+    static let editMenuTitle = "Edit Disk…"
+    static let removalBlockedHelp = "Safely disconnect before deleting"
+    var removalHelp: String { isIdle ? "Delete Disk" : Self.removalBlockedHelp }
 }
 
 extension Snapshot {
@@ -83,7 +108,6 @@ extension Snapshot {
 
 struct MenuState: Equatable {
     var disks: [DiskPresentation]
-    var isLaunchAtLoginEnabled: Bool
     var setupNeedsAttention: Bool
     var updateItems: [UpdateMenuItem] = []
 
@@ -95,7 +119,7 @@ struct MenuState: Equatable {
         [
             SettingsMenuItem(title: setupNeedsAttention ? "Manage Disks… ⚠︎" : "Manage Disks…", target: .disks),
             SettingsMenuItem(title: "Accounts…", target: .accounts),
-            SettingsMenuItem(title: "Settings…", target: .timing, shortcut: ","),
+            SettingsMenuItem(title: "Settings…", target: .general, shortcut: ","),
         ]
     }
 }
@@ -105,30 +129,32 @@ struct MenuState: Equatable {
 enum SettingsTab: Hashable, CaseIterable {
     case disks
     case accounts
-    case timing
+    case general
 }
 
 /// Where a menu bar item lands in the settings window.
 enum SettingsTarget: Hashable {
-    /// The Disks tab on the disk being edited, else the first disk, else a "New Disk" draft.
+    /// The Disks list, without opening an editor.
     case disks
+    /// The Disks list with the editor of one disk open on top of it.
+    case editDisk(ProfileID)
     case accounts
-    case timing
+    case general
 
-    func route(from current: SettingsRoute, disks: [ProfileID]) -> SettingsRoute {
+    /// A disk that no longer exists opens only the list.
+    func route(disks: [ProfileID]) -> SettingsRoute {
         switch self {
-        case .disks:
-            let editing = current.disk.flatMap { disks.contains($0) ? $0 : nil }
-            return SettingsRoute(tab: .disks, disk: editing ?? disks.first)
-        case .accounts: return SettingsRoute(tab: .accounts, disk: current.disk)
-        case .timing: return SettingsRoute(tab: .timing, disk: current.disk)
+        case .disks: SettingsRoute(tab: .disks)
+        case .editDisk(let id): SettingsRoute(tab: .disks, editingDisk: disks.contains(id) ? id : nil)
+        case .accounts: SettingsRoute(tab: .accounts)
+        case .general: SettingsRoute(tab: .general)
         }
     }
 }
 
 struct SettingsRoute: Equatable {
     var tab: SettingsTab
-    var disk: ProfileID?
+    var editingDisk: ProfileID?
 }
 
 /// One press of a settings menu item. A fresh ID lets pressing the same item twice route again.
@@ -149,7 +175,6 @@ struct MenuActions {
     var performPrimaryAction: @MainActor (ProfileID) -> Void
     var openInFinder: @MainActor (ProfileID) -> Void
     var setMode: @MainActor (ProfileID, ModePreference) -> Void
-    var setLaunchAtLogin: @MainActor (Bool) -> Void
     var requestSettings: @MainActor (SettingsTarget) -> Void
     var performUpdateAction: @MainActor (UpdateMenuAction) -> Void
     var quit: @MainActor () -> Void
@@ -159,7 +184,6 @@ struct MenuActions {
             performPrimaryAction: { _ in },
             openInFinder: { _ in },
             setMode: { _, _ in },
-            setLaunchAtLogin: { _ in },
             requestSettings: { _ in },
             performUpdateAction: { _ in },
             quit: {}
@@ -173,6 +197,7 @@ struct SetupState: Equatable {
     var accountsWithPassword: Set<AccountID>
     var timing: TimingPolicy
     var environment: EnvironmentStatus
+    var isLaunchAtLoginEnabled = false
     var isCheckingEnvironment = false
     var isSaving = false
     var feedback: SetupFeedback?
@@ -195,6 +220,7 @@ struct SetupActions {
     var saveAccount: @MainActor (AccountDraft, [UInt8]) async -> AccountID?
     var removeAccount: @MainActor (AccountID) async -> Void
     var saveTiming: @MainActor (TimingPolicy) -> Void
+    var setLaunchAtLogin: @MainActor (Bool) -> Void = { _ in }
     var recheckEnvironment: @MainActor () async -> Void
     var clearFeedback: @MainActor () -> Void
     var testRoute: @MainActor (RouteID, DiskDraft) async -> Void = { _, _ in }

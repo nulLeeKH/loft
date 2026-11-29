@@ -55,7 +55,6 @@ final class LOFTViewModel: UpdateDiskGate {
     var menuState: MenuState {
         MenuState(
             disks: disks,
-            isLaunchAtLoginEnabled: loginItemStatus == .enabled,
             setupNeedsAttention: setupNeedsAttention,
             updateItems: updates.presentation.menuItems
         )
@@ -68,6 +67,7 @@ final class LOFTViewModel: UpdateDiskGate {
             accountsWithPassword: accountsWithPassword,
             timing: timing,
             environment: environment,
+            isLaunchAtLoginEnabled: loginItemStatus == .enabled,
             isCheckingEnvironment: isCheckingEnvironment,
             isSaving: isSaving,
             feedback: setupFeedback,
@@ -89,7 +89,6 @@ final class LOFTViewModel: UpdateDiskGate {
             performPrimaryAction: { [weak self] in self?.performPrimaryAction(for: $0) },
             openInFinder: { [weak self] in self?.openInFinder($0) },
             setMode: { [weak self] in self?.setMode($1, for: $0) },
-            setLaunchAtLogin: { [weak self] in self?.setLaunchAtLogin($0) },
             requestSettings: { [weak self] in self?.requestSettings($0) },
             performUpdateAction: { [weak self] in self?.performUpdateMenuAction($0) },
             quit: { NSApp.terminate(nil) }
@@ -104,6 +103,7 @@ final class LOFTViewModel: UpdateDiskGate {
             saveAccount: { [weak self] in await self?.saveAccount($0, password: $1) },
             removeAccount: { [weak self] in await self?.removeAccount($0) },
             saveTiming: { [weak self] in self?.saveTiming($0) },
+            setLaunchAtLogin: { [weak self] in self?.setLaunchAtLogin($0) },
             recheckEnvironment: { [weak self] in await self?.recheckEnvironment() },
             clearFeedback: { [weak self] in self?.setupFeedback = nil },
             testRoute: { [weak self] in await self?.testRoute($0, in: $1) },
@@ -162,7 +162,7 @@ final class LOFTViewModel: UpdateDiskGate {
     func performPrimaryAction(for id: ProfileID) {
         guard let disk = disk(id) else { return }
         let action = disk.primaryAction
-        defaults.set(action != .disconnect, forKey: Self.autoConnectKey(for: id))
+        rememberConnectChoice(action != .disconnect, for: id)
         let event: ConnectionEvent = switch action {
         case .connect: .userRequestedConnect
         case .disconnect: .userRequestedDisconnect
@@ -197,7 +197,7 @@ final class LOFTViewModel: UpdateDiskGate {
         settingsRequest = SettingsRequest(target: target)
     }
 
-    // MARK: - Setup: environment and timing
+    // MARK: - Setup: environment, startup and timing
 
     func refreshLoginItemStatus() {
         loginItemStatus = composition.loginItems.status
@@ -246,7 +246,7 @@ final class LOFTViewModel: UpdateDiskGate {
         switch action {
         case .install: Task { await updates.installNow() }
         case .download: updates.openDownloadPage()
-        case .openSettings: requestSettings(.timing)
+        case .openSettings: requestSettings(.general)
         }
     }
 
@@ -321,8 +321,10 @@ final class LOFTViewModel: UpdateDiskGate {
     /// Saves the disk, deletes the remotes of removed routes from its encrypted rclone config, writes
     /// every new or changed route using the chosen account's keychain password, then verifies each route
     /// by listing it. A connected disk is first disconnected safely when idle; a busy one is left
-    /// connected and the save is refused. Returns the profile exactly as stored, so the editor can
-    /// show it without reading a list that may not have caught up yet.
+    /// connected and the save is refused. The draft's Keep connected choice is stored as the disk's
+    /// Connect or Disconnect choice, and the disk connects only when that is on and a route works.
+    /// Returns the profile exactly as stored, so the editor can show it without reading a list that
+    /// may not have caught up yet.
     @discardableResult
     func saveDisk(_ draft: DiskDraft) async -> NASProfile? {
         guard !isSaving else { return nil }
@@ -360,8 +362,9 @@ final class LOFTViewModel: UpdateDiskGate {
         setupFeedback = SetupFeedback(text: "Saving…", isError: false)
         if let failure = await persist(profile, writing: changedRoutes, removing: removedRoutes) {
             if failure.isProfileStored {
+                rememberConnectChoice(draft.keepConnected, for: profile.id)
                 let session = replaceSession(with: profile)
-                await session.machine.start(autoConnect: disconnectedForSave != nil)
+                await session.machine.start(autoConnect: disconnectedForSave != nil && draft.keepConnected)
             } else if let session = disconnectedForSave {
                 send(.userRequestedConnect, to: session.profile.id)
             }
@@ -369,12 +372,15 @@ final class LOFTViewModel: UpdateDiskGate {
         }
 
         setupFeedback = SetupFeedback(text: "Checking connection…", isError: false)
+        rememberConnectChoice(draft.keepConnected, for: profile.id)
         let session = replaceSession(with: profile)
         let results = await verify(profile, using: session.engine)
         let anyRouteWorks = results.contains { $0.result == .ok }
-        defaults.set(anyRouteWorks, forKey: Self.autoConnectKey(for: profile.id))
-        await session.machine.start(autoConnect: anyRouteWorks)
-        setupFeedback = SetupFeedback(text: Self.verificationSummary(results, routes: profile.routes), isError: !anyRouteWorks)
+        await session.machine.start(autoConnect: draft.keepConnected && anyRouteWorks)
+        setupFeedback = SetupFeedback(
+            text: Self.saveSummary(results, profile: profile, keepConnected: draft.keepConnected),
+            isError: !anyRouteWorks
+        )
         return profile
     }
 
@@ -652,10 +658,16 @@ final class LOFTViewModel: UpdateDiskGate {
         return results
     }
 
-    private func autoConnect(for id: ProfileID) -> Bool {
+    /// The stored Connect or Disconnect choice of a disk, read again at every launch.
+    func autoConnect(for id: ProfileID) -> Bool {
         defaults.object(forKey: Self.autoConnectKey(for: id)) as? Bool
             ?? defaults.object(forKey: Self.legacyAutoConnectKey) as? Bool
             ?? true
+    }
+
+    private func rememberConnectChoice(_ keepConnected: Bool, for id: ProfileID) {
+        defaults.set(keepConnected, forKey: Self.autoConnectKey(for: id))
+        updateDisk(id) { $0.keepConnected = keepConnected }
     }
 
     @discardableResult
@@ -667,7 +679,11 @@ final class LOFTViewModel: UpdateDiskGate {
 
         let session = composition.makeSession(for: profile, timing: timing)
         sessions[profile.id] = session
-        let presentation = DiskPresentation(profile: profile, snapshot: Snapshot(profile: profile, lastGoodRoute: nil))
+        let presentation = DiskPresentation(
+            profile: profile,
+            snapshot: Snapshot(profile: profile, lastGoodRoute: nil),
+            keepConnected: autoConnect(for: profile.id)
+        )
         if let index = disks.firstIndex(where: { $0.id == profile.id }) {
             disks[index] = presentation
         } else {
@@ -729,6 +745,14 @@ final class LOFTViewModel: UpdateDiskGate {
                 return "\(StatusText.routeName(entry.route, in: routes)): \(StatusText.probeResult(entry.result, mountProtocol))"
             }
             .joined(separator: " · ")
+    }
+
+    /// The verification summary, led by a note when the disk was saved without connecting.
+    static func saveSummary(_ results: [(route: RouteID, result: ProbeResult)], profile: NASProfile, keepConnected: Bool) -> String {
+        let summary = verificationSummary(results, routes: profile.routes)
+        guard !keepConnected else { return summary }
+        let saved = "Saved “\(profile.displayName)” (disconnected)."
+        return summary.isEmpty ? saved : "\(saved) \(summary)"
     }
 
     /// Names the failing step by exit code so a report is diagnosable without exposing any secret.

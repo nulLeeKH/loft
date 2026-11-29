@@ -1,8 +1,8 @@
 import LOFTCore
 
-/// The Disks tab's editing state: the selected disk and its unsaved draft. It lives above the tab
-/// view, so switching tabs keeps unsaved edits. The draft is replaced only when the user picks
-/// another disk, the selected disk disappears, or a save hands back the profile exactly as stored.
+/// The disk editor sheet's state: the disk being edited and its unsaved draft. It lives above the
+/// sheet, so the window can size itself to the draft. The draft is replaced only when another disk
+/// is picked, the edited disk disappears, or a save hands back the profile exactly as stored.
 /// It never re-reads the disk list after a save, because that list may not have caught up yet.
 struct DiskEditor: Equatable {
     private(set) var selection: ProfileID?
@@ -11,7 +11,7 @@ struct DiskEditor: Equatable {
     init(selection: ProfileID?, disks: [DiskPresentation]) {
         let selected = selection.flatMap { id in disks.first { $0.id == id } }
         self.selection = selected?.id
-        draft = selected.map { DiskDraft($0.profile) } ?? DiskDraft()
+        draft = selected.map { DiskDraft($0.profile, keepConnected: $0.keepConnected) } ?? DiskDraft()
     }
 
     /// Picking the disk already being edited keeps its unsaved changes.
@@ -21,8 +21,9 @@ struct DiskEditor: Equatable {
     }
 
     mutating func didSave(_ profile: NASProfile) {
+        let keepConnected = draft.keepConnected
         selection = profile.id
-        draft = DiskDraft(profile)
+        draft = DiskDraft(profile, keepConnected: keepConnected)
     }
 
     /// Follows a removed disk to the first remaining one. Any other list change leaves the draft alone.

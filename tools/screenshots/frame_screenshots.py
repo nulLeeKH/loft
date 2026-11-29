@@ -12,7 +12,7 @@ PADDING = 112
 WINDOW_RADIUS = 26
 BACKDROP_TOP = (236, 238, 242)
 BACKDROP_BOTTOM = (214, 219, 228)
-WINDOWS = ["settings-disks.png", "settings-accounts.png", "settings-timing.png"]
+WINDOWS = ["settings-disks.png", "settings-accounts.png", "settings-general.png"]
 MENU = "menubar.png"
 
 

@@ -4,6 +4,9 @@ import LOFTCore
 enum StatusText {
     static let setupNeeded = "Setup Needed"
     static let keychainTip = "After an update, choose Always Allow on macOS Keychain prompts."
+    static let noDisks = "No disks yet. Add a NAS disk to mount it from the menu bar."
+    static let keepConnectedHelp = "Connects after saving and at every launch."
+    static let staysDisconnectedHelp = "Saves without connecting. Choose Connect when you need it."
     static let moveToApplications = "Move LOFT to Applications to install updates automatically."
 
     static func headline(for snapshot: Snapshot, routes: [RouteConfig]) -> String {

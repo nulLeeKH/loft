@@ -493,7 +493,7 @@ final class LOFTViewModelUpdateTests {
         #expect(recorder.openedURLs == [UpdateTestKit.manifest.releaseNotesURL, UpdateTestKit.manifest.releaseNotesURL])
 
         model.performUpdateMenuAction(.openSettings)
-        #expect(model.settingsRequest?.target == .timing)
+        #expect(model.settingsRequest?.target == .general)
     }
 
     @Test func withNoDisksNothingBlocksAnInstall() async throws {
