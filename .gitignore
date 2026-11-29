@@ -1,0 +1,52 @@
+# AI, agent, IDE and editor artifacts
+CLAUDE.md
+AGENTS.md
+.claude/
+.codex/
+.cursor/
+.cursorrules
+.windsurf/
+.aider*
+.orca/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# macOS, Xcode and Swift build output
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+build/
+dist/
+*.dSYM
+*.dSYM.zip
+*.dmg
+*.pkg
+
+# Fetched third-party binaries (tools/package/fetch_rclone.sh)
+vendor/
+
+# Secrets, credentials, runtime state and logs
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.certSigningRequest
+rclone.conf
+*.log
+.runtime/
+
+# Python tool caches (tools/icons, tools/screenshots)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/

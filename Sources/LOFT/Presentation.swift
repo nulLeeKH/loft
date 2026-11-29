@@ -1,0 +1,444 @@
+import Foundation
+import LOFTCore
+
+/// Plain values the views render, so every view can be drawn from fixtures without a live system.
+
+enum AppInfo {
+    static let credit = "Built by BURGESS1977™"
+    /// The version `build_app.sh` stamps by default, shown when running outside an app bundle.
+    static let unbundledVersion = "0.1.0"
+
+    static func version(in bundle: Bundle = .main) -> String {
+        bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? unbundledVersion
+    }
+
+    static var footer: String { "LOFT \(version()) · \(credit)" }
+}
+
+struct SetupFeedback: Equatable {
+    var text: String
+    var isError: Bool
+}
+
+enum PrimaryAction: Equatable {
+    case connect
+    case disconnect
+    case retry
+
+    init(_ snapshot: Snapshot) {
+        self = if snapshot.state.attentionReason != nil {
+            .retry
+        } else if snapshot.intent == .stayConnected || snapshot.isMounted {
+            .disconnect
+        } else {
+            .connect
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .connect: "Connect"
+        case .disconnect: "Safely Disconnect"
+        case .retry: "Retry"
+        }
+    }
+}
+
+struct DiskPresentation: Identifiable, Equatable {
+    var profile: NASProfile
+    var snapshot: Snapshot
+
+    var id: ProfileID { profile.id }
+    var name: String { profile.displayName }
+    var headline: String { StatusText.headline(for: snapshot, routes: profile.routes) }
+    /// The disk's one-line menu header, such as `Studio NAS · Connected via SMB`.
+    var menuTitle: String { "\(name) · \(headline)" }
+    var icon: MenuBarIcon { MenuBarIcon(snapshot.state) }
+    var primaryAction: PrimaryAction { PrimaryAction(snapshot) }
+    var canOpenInFinder: Bool { snapshot.isMounted }
+    var mode: ModePreference { snapshot.mode }
+
+    /// A single route needs no mode choice: automatic already means "use it".
+    var availableModes: [ModePreference] {
+        guard profile.routes.count > 1 else { return [] }
+        return [.automatic] + profile.routes.map { .pinned($0.id) }
+    }
+
+    func modeTitle(_ mode: ModePreference) -> String {
+        StatusText.modeTitle(mode, routes: profile.routes)
+    }
+
+    /// Nothing is mounted and no engine work is running.
+    var isIdle: Bool { !snapshot.isMounted && snapshot.operation == nil }
+
+    var isBusyForUpdate: Bool { snapshot.isBusyForUpdate }
+}
+
+extension Snapshot {
+    /// Uploading, draining or mid-operation: an update must wait. A quiet mounted disk may be safely disconnected.
+    var isBusyForUpdate: Bool {
+        state == .uploading || drainOwner != nil || pendingUploadCount > 0 || operation != nil
+    }
+}
+
+struct MenuState: Equatable {
+    var disks: [DiskPresentation]
+    var isLaunchAtLoginEnabled: Bool
+    var setupNeedsAttention: Bool
+    var updateItems: [UpdateMenuItem] = []
+
+    var icon: MenuBarIcon { MenuBarIcon.summarizing(disks.map(\.snapshot.state)) }
+    var headline: String { StatusText.overallHeadline(for: disks) }
+
+    /// The menu items that open the settings window, each straight onto the place it names.
+    var settingsItems: [SettingsMenuItem] {
+        [
+            SettingsMenuItem(title: setupNeedsAttention ? "Manage Disks… ⚠︎" : "Manage Disks…", target: .disks),
+            SettingsMenuItem(title: "Accounts…", target: .accounts),
+            SettingsMenuItem(title: "Settings…", target: .timing, shortcut: ","),
+        ]
+    }
+}
+
+// MARK: - Settings routing
+
+enum SettingsTab: Hashable, CaseIterable {
+    case disks
+    case accounts
+    case timing
+}
+
+/// Where a menu bar item lands in the settings window.
+enum SettingsTarget: Hashable {
+    /// The Disks tab on the disk being edited, else the first disk, else a "New Disk" draft.
+    case disks
+    case accounts
+    case timing
+
+    func route(from current: SettingsRoute, disks: [ProfileID]) -> SettingsRoute {
+        switch self {
+        case .disks:
+            let editing = current.disk.flatMap { disks.contains($0) ? $0 : nil }
+            return SettingsRoute(tab: .disks, disk: editing ?? disks.first)
+        case .accounts: return SettingsRoute(tab: .accounts, disk: current.disk)
+        case .timing: return SettingsRoute(tab: .timing, disk: current.disk)
+        }
+    }
+}
+
+struct SettingsRoute: Equatable {
+    var tab: SettingsTab
+    var disk: ProfileID?
+}
+
+/// One press of a settings menu item. A fresh ID lets pressing the same item twice route again.
+struct SettingsRequest: Equatable, Identifiable {
+    let id = UUID()
+    let target: SettingsTarget
+}
+
+struct SettingsMenuItem: Equatable, Identifiable {
+    let title: String
+    let target: SettingsTarget
+    var shortcut: Character?
+
+    var id: SettingsTarget { target }
+}
+
+struct MenuActions {
+    var performPrimaryAction: @MainActor (ProfileID) -> Void
+    var openInFinder: @MainActor (ProfileID) -> Void
+    var setMode: @MainActor (ProfileID, ModePreference) -> Void
+    var setLaunchAtLogin: @MainActor (Bool) -> Void
+    var requestSettings: @MainActor (SettingsTarget) -> Void
+    var performUpdateAction: @MainActor (UpdateMenuAction) -> Void
+    var quit: @MainActor () -> Void
+
+    static var inert: MenuActions {
+        MenuActions(
+            performPrimaryAction: { _ in },
+            openInFinder: { _ in },
+            setMode: { _, _ in },
+            setLaunchAtLogin: { _ in },
+            requestSettings: { _ in },
+            performUpdateAction: { _ in },
+            quit: {}
+        )
+    }
+}
+
+struct SetupState: Equatable {
+    var disks: [DiskPresentation]
+    var accounts: [StoredAccount]
+    var accountsWithPassword: Set<AccountID>
+    var timing: TimingPolicy
+    var environment: EnvironmentStatus
+    var isCheckingEnvironment = false
+    var isSaving = false
+    var feedback: SetupFeedback?
+    var routeTests = RouteTestBoard()
+    var updates = UpdatePresentation()
+
+    func disks(using account: AccountID) -> [DiskPresentation] {
+        disks.filter { $0.profile.uses(account) }
+    }
+
+    func accountLabel(_ id: AccountID) -> String {
+        accounts.first { $0.id == id }?.label ?? "Legacy account"
+    }
+}
+
+struct SetupActions {
+    var saveDisk: @MainActor (DiskDraft) async -> NASProfile?
+    var performPrimaryAction: @MainActor (ProfileID) -> Void
+    var removeDisk: @MainActor (ProfileID) async -> Bool
+    var saveAccount: @MainActor (AccountDraft, [UInt8]) async -> AccountID?
+    var removeAccount: @MainActor (AccountID) async -> Void
+    var saveTiming: @MainActor (TimingPolicy) -> Void
+    var recheckEnvironment: @MainActor () async -> Void
+    var clearFeedback: @MainActor () -> Void
+    var testRoute: @MainActor (RouteID, DiskDraft) async -> Void = { _, _ in }
+    var draftChanged: @MainActor (DiskDraft, DiskDraft) -> Void = { _, _ in }
+    var resetRouteTests: @MainActor () -> Void = {}
+    var setUpdateMode: @MainActor (UpdateMode) async -> Void = { _ in }
+    var performUpdateAction: @MainActor (UpdateAction) -> Void = { _ in }
+
+    static var inert: SetupActions {
+        SetupActions(
+            saveDisk: { _ in nil },
+            performPrimaryAction: { _ in },
+            removeDisk: { _ in false },
+            saveAccount: { _, _ in nil },
+            removeAccount: { _ in },
+            saveTiming: { _ in },
+            recheckEnvironment: {},
+            clearFeedback: {}
+        )
+    }
+}
+
+// MARK: - Route tests
+
+/// The inline verdict of one route's **Test** button.
+enum RouteTestStatus: Equatable {
+    case testing
+    case ok
+    case failed(String)
+
+    var label: String {
+        switch self {
+        case .testing: "Testing…"
+        case .ok: "✓ OK"
+        case .failed(let reason): reason
+        }
+    }
+
+    var isTesting: Bool { self == .testing }
+}
+
+/// Every route test of the disk being edited. Each run holds a ticket, so a result that arrives after
+/// its route was edited, cleared or replaced by another run is dropped instead of shown.
+struct RouteTestBoard: Equatable {
+    private(set) var statuses: [RouteID: RouteTestStatus] = [:]
+    private var tickets: [RouteID: Int] = [:]
+    private var nextTicket = 0
+
+    func status(of route: RouteID) -> RouteTestStatus? {
+        statuses[route]
+    }
+
+    func isTesting(_ route: RouteID) -> Bool {
+        statuses[route]?.isTesting == true
+    }
+
+    /// Returns `nil` while the route is already being tested.
+    mutating func begin(_ route: RouteID) -> Int? {
+        guard !isTesting(route) else { return nil }
+        nextTicket += 1
+        tickets[route] = nextTicket
+        statuses[route] = .testing
+        return nextTicket
+    }
+
+    mutating func finish(_ route: RouteID, ticket: Int, with status: RouteTestStatus) {
+        guard tickets[route] == ticket else { return }
+        tickets[route] = nil
+        statuses[route] = status
+    }
+
+    mutating func clear(_ route: RouteID) {
+        statuses[route] = nil
+        tickets[route] = nil
+    }
+
+    mutating func clearAll() {
+        statuses.removeAll()
+        tickets.removeAll()
+    }
+
+    /// Another disk or a new folder voids every verdict; an edited or removed route voids only its own.
+    /// Reordering routes changes nothing a test depends on.
+    mutating func draftChanged(from previous: DiskDraft, to current: DiskDraft) {
+        guard previous.existingID == current.existingID, previous.normalizedFolder == current.normalizedFolder else {
+            clearAll()
+            return
+        }
+        let currentRoutes = Dictionary(current.routes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for route in previous.routes where currentRoutes[route.id].map({ !$0.testsSameTarget(as: route) }) ?? true {
+            clear(route.id)
+        }
+    }
+}
+
+extension RouteDraft {
+    func testsSameTarget(as other: RouteDraft) -> Bool {
+        address == other.address && scheme == other.scheme && vendor == other.vendor && accountID == other.accountID
+    }
+}
+
+// MARK: - Updates
+
+extension UpdateMode {
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .notifyOnly: "Notify only"
+        case .downloadAndAsk: "Download & ask"
+        case .autoInstall: "Install automatically"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .off: "Only Check for Updates looks for new versions."
+        case .notifyOnly: "Shows when a newer version is available."
+        case .downloadAndAsk: "Downloads and verifies in the background, then asks to install."
+        case .autoInstall: "Downloads, verifies and installs once every disk is idle."
+        }
+    }
+}
+
+extension UpdateManifest {
+    /// `v0.2.0`, whatever spelling the manifest used.
+    var versionLabel: String { "v\(semanticVersion?.description ?? version)" }
+}
+
+/// A button in the Updates section.
+enum UpdateAction: Equatable, Identifiable {
+    case check(isEnabled: Bool)
+    case install(versionLabel: String)
+    case download(URL)
+
+    var id: String {
+        switch self {
+        case .check: "check"
+        case .install: "install"
+        case .download: "download"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .check: "Check for Updates"
+        case .install(let version): "Install & Relaunch (\(version))"
+        case .download: "Download from GitHub…"
+        }
+    }
+
+    var isEnabled: Bool {
+        if case .check(let isEnabled) = self { return isEnabled }
+        return true
+    }
+}
+
+enum UpdateMenuAction: Equatable {
+    case install
+    case download(URL)
+    case openSettings
+}
+
+struct UpdateMenuItem: Equatable, Identifiable {
+    let title: String
+    let action: UpdateMenuAction
+
+    var id: String { title }
+}
+
+/// What the Updates section and the menu show for one update stage. Nothing here touches the network.
+struct UpdatePresentation: Equatable {
+    static let releasesURL = URL(string: "https://github.com/nulLeeKH/loft/releases/latest")!
+
+    var stage: UpdateStage = .idle
+    var mode: UpdateMode = .standard
+    var currentVersion = AppInfo.unbundledVersion
+    /// The newest release seen, kept after a failure so its GitHub page stays one click away.
+    var knownManifest: UpdateManifest?
+    /// A one-off message, such as why an install was refused, shown instead of the stage line.
+    var notice: String?
+
+    var downloadURL: URL { knownManifest?.releaseNotesURL ?? Self.releasesURL }
+
+    var status: String {
+        if let notice { return notice }
+        return switch stage {
+        case .idle: mode.checksAutomatically ? "Checks GitHub once a day." : "Automatic checks are off."
+        case .checking: "Checking for updates…"
+        case .upToDate: "LOFT \(currentVersion) is the latest version."
+        case .available(let manifest): "LOFT \(manifest.versionLabel) is available."
+        case .downloading(let manifest): "Downloading and verifying \(manifest.versionLabel)…"
+        case .readyToInstall(let manifest, _): "\(manifest.versionLabel) is downloaded and verified."
+        case .waitingForIdle(let manifest): "\(manifest.versionLabel) is ready. Waiting for disks to finish…"
+        case .installing(let manifest): "Installing \(manifest.versionLabel)…"
+        case .failed(let failure): StatusText.updateFailure(failure)
+        }
+    }
+
+    var isError: Bool {
+        if notice != nil { return true }
+        if case .failed(let failure) = stage { return !failure.isInformational }
+        return false
+    }
+
+    var isInProgress: Bool {
+        switch stage {
+        case .checking, .downloading, .installing, .waitingForIdle: true
+        default: false
+        }
+    }
+
+    var actions: [UpdateAction] {
+        switch stage {
+        case .idle, .upToDate:
+            [.check(isEnabled: true)]
+        case .checking:
+            knownManifest == nil ? [.check(isEnabled: false)] : [.download(downloadURL), .check(isEnabled: false)]
+        case .downloading, .installing:
+            [.download(downloadURL), .check(isEnabled: false)]
+        case .available:
+            [.download(downloadURL), .check(isEnabled: true)]
+        case .readyToInstall(let manifest, _):
+            [.download(downloadURL), .install(versionLabel: manifest.versionLabel)]
+        case .waitingForIdle:
+            [.download(downloadURL)]
+        case .failed:
+            [.download(downloadURL), .check(isEnabled: true)]
+        }
+    }
+
+    /// Nothing at all unless there is something to act on.
+    var menuItems: [UpdateMenuItem] {
+        switch stage {
+        case .available(let manifest):
+            [UpdateMenuItem(title: "Update Available (\(manifest.versionLabel)) — Download from GitHub…", action: .download(downloadURL))]
+        case .readyToInstall(let manifest, _):
+            [
+                UpdateMenuItem(title: "Install Update (\(manifest.versionLabel))…", action: .install),
+                UpdateMenuItem(title: "Download from GitHub…", action: .download(downloadURL)),
+            ]
+        case .waitingForIdle(let manifest):
+            [UpdateMenuItem(title: "Update Ready (\(manifest.versionLabel)) — Waiting for Idle", action: .openSettings)]
+        default:
+            []
+        }
+    }
+}

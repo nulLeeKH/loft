@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<title>LOFT</title>
+<rect width="1024" height="1024" rx="228" fill="#141414"/>
+<polyline points="232,452 512,236 792,452" fill="none" stroke="#F4F1EA" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="262" y="528" width="500" height="260" rx="72" fill="none" stroke="#F4F1EA" stroke-width="64"/>
+<polyline points="372,658 500,658" fill="none" stroke="#F4F1EA" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse cx="652" cy="658" rx="44" ry="44" fill="#F4F1EA"/>
+</svg>
