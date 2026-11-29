@@ -42,10 +42,17 @@ final class FixtureUpdateTransport: UpdateTransport, @unchecked Sendable {
         return body
     }
 
-    func download(_ url: URL, to destination: URL, timeout: Duration, maximumBytes: Int) async throws(UpdateFailure) {
+    func download(
+        _ url: URL,
+        to destination: URL,
+        timeout: Duration,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (DownloadProgress) async -> Void
+    ) async throws(UpdateFailure) {
         let body = try reply(for: url)
         guard body.count <= maximumBytes else { throw .bundleInvalid }
         guard (try? body.write(to: destination, options: .withoutOverwriting)) != nil else { throw .installFailed }
+        await progress(DownloadProgress(receivedBytes: Int64(body.count), expectedBytes: Int64(body.count)))
     }
 
     private func reply(for url: URL) throws(UpdateFailure) -> Data {

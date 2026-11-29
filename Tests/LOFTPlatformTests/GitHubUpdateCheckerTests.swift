@@ -173,6 +173,45 @@ import Testing
         try await transport.download(UpdateSample.archiveURL, to: destination, timeout: .seconds(5), maximumBytes: 1 << 20)
         #expect(try Data(contentsOf: destination) == body)
     }
+
+    @Test func downloadProgressIsThrottledAndEndsAtTheFullSize() async throws {
+        let temporary = try TemporaryDirectory()
+        let size = Int(URLSessionUpdateTransport.progressReportInterval) * 3 + 1234
+        let body = Data((0..<size).map { UInt8(truncatingIfNeeded: $0) })
+        let transport = transport { _ in (200, body) }
+        let destination = temporary.child("archive.tar.gz")
+        let reports = ProgressLog()
+
+        try await transport.download(UpdateSample.archiveURL, to: destination, timeout: .seconds(5), maximumBytes: 1 << 24) { reports.append($0) }
+
+        #expect(try Data(contentsOf: destination) == body)
+        let received = reports.all.map(\.receivedBytes)
+        #expect(received.first == 0)
+        #expect(received.last == Int64(size))
+        #expect(received == received.sorted())
+        #expect(received.count <= 6)
+    }
+
+    @Test func anOversizedDownloadLeavesNothingBehind() async throws {
+        let temporary = try TemporaryDirectory()
+        let transport = transport { _ in (200, Data(repeating: 7, count: 4096)) }
+        let destination = temporary.child("archive.tar.gz")
+        await #expect(throws: UpdateFailure.bundleInvalid) {
+            try await transport.download(UpdateSample.archiveURL, to: destination, timeout: .seconds(5), maximumBytes: 1024)
+        }
+        #expect(!FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)))
+    }
+}
+
+final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reports: [DownloadProgress] = []
+
+    var all: [DownloadProgress] { lock.withLock { reports } }
+
+    func append(_ progress: DownloadProgress) {
+        lock.withLock { reports.append(progress) }
+    }
 }
 
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {

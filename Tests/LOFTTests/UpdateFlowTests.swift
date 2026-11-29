@@ -32,10 +32,39 @@ struct UpdatePresentationTests {
         #expect(checking.isInProgress)
         #expect(Self.presentation(.checking).actions == [.download(Self.notesURL), .check(isEnabled: false)])
 
-        let downloading = Self.presentation(.downloading(Self.manifest))
+        let downloading = Self.presentation(.downloading(Self.manifest, .starting))
         #expect(downloading.actions == [.download(Self.notesURL), .check(isEnabled: false)])
-        #expect(downloading.status == "Downloading and verifying v0.2.0…")
+        #expect(downloading.status == "Downloading LOFT v0.2.0…")
         #expect(downloading.isInProgress)
+
+        let verifying = Self.presentation(.verifying(Self.manifest))
+        #expect(verifying.actions == [.download(Self.notesURL), .check(isEnabled: false)])
+        #expect(verifying.status == "Verifying LOFT v0.2.0…")
+        #expect(Self.presentation(.installing(Self.manifest)).status == "Installing LOFT v0.2.0…")
+    }
+
+    @Test func downloadProgressIsShownInWholeMegabytes() {
+        let megabyte: Int64 = 1024 * 1024
+        func status(_ received: Int64, of expected: Int64?) -> String {
+            Self.presentation(.downloading(Self.manifest, DownloadProgress(receivedBytes: received, expectedBytes: expected))).status
+        }
+        #expect(status(14 * megabyte + 300, of: 30 * megabyte) == "Downloading LOFT v0.2.0 (14 / 30 MB)…")
+        #expect(status(0, of: 30 * megabyte) == "Downloading LOFT v0.2.0 (0 / 30 MB)…")
+        #expect(status(30 * megabyte, of: 30 * megabyte) == "Downloading LOFT v0.2.0 (30 / 30 MB)…")
+        #expect(status(200, of: 4_000) == "Downloading LOFT v0.2.0 (0 / 1 MB)…")
+        #expect(status(14 * megabyte, of: nil) == "Downloading LOFT v0.2.0 (14 MB)…")
+        #expect(status(14 * megabyte, of: 0) == "Downloading LOFT v0.2.0 (14 MB)…")
+        #expect(status(1_000, of: nil) == "Downloading LOFT v0.2.0…")
+    }
+
+    @Test func theModePickerLocksOnlyWhileWorkIsUnderway() {
+        let locked: [UpdateStage] = [.checking, .downloading(Self.manifest, .starting), .verifying(Self.manifest), .installing(Self.manifest)]
+        for stage in locked { #expect(Self.presentation(stage).locksModePicker, "\(stage)") }
+        let unlocked: [UpdateStage] = [
+            .idle, .upToDate, .available(Self.manifest), .readyToInstall(Self.manifest, stagedPath: Self.staged),
+            .waitingForIdle(Self.manifest), .failed(.networkUnavailable),
+        ]
+        for stage in unlocked { #expect(!Self.presentation(stage).locksModePicker, "\(stage)") }
     }
 
     @Test func anAvailableReleaseLinksToGitHub() {
@@ -70,7 +99,7 @@ struct UpdatePresentationTests {
     }
 
     @Test func theMenuStaysQuietWithoutAnUpdate() {
-        for stage in [UpdateStage.idle, .checking, .upToDate, .downloading(Self.manifest), .installing(Self.manifest), .failed(.checksumMismatch)] {
+        for stage in [UpdateStage.idle, .checking, .upToDate, .downloading(Self.manifest, .starting), .verifying(Self.manifest), .installing(Self.manifest), .failed(.checksumMismatch)] {
             #expect(Self.presentation(stage).menuItems.isEmpty, "\(stage)")
         }
     }
@@ -215,6 +244,33 @@ struct UpdateControllerTests {
         #expect(h.gate.disconnectCalls == 1)
         #expect(h.installer.installedCount == 1)
         #expect(h.recorder.relaunches == 1)
+    }
+
+    @MainActor
+    final class StageLog {
+        var controller: UpdateController?
+        var stages: [UpdateStage] = []
+
+        func recordAndTryToSwitchMode() async {
+            guard let controller else { return }
+            stages.append(controller.stage)
+            await controller.setMode(.off)
+        }
+    }
+
+    @Test func stagingShowsProgressThenVerificationAndHoldsTheMode() async {
+        let log = StageLog()
+        let progress = DownloadProgress(receivedBytes: 14 * 1024 * 1024, expectedBytes: 30 * 1024 * 1024)
+        let installer = ScriptedInstaller(progressSteps: [.downloading(progress), .verifying]) { await log.recordAndTryToSwitchMode() }
+        let h = Self.harness(mode: .downloadAndAsk, installer: installer)
+        log.controller = h.controller
+
+        await h.controller.checkAutomatically()
+
+        #expect(log.stages == [.downloading(Kit.manifest, progress), .verifying(Kit.manifest)])
+        #expect(h.controller.mode == .downloadAndAsk)
+        #expect(h.saved.modes.isEmpty)
+        #expect(h.controller.stage == .readyToInstall(Kit.manifest, stagedPath: Kit.staged(Kit.manifest).directory))
     }
 
     @Test func outsideAnAppBundleBackgroundModesFallBackToGitHub() async {
@@ -385,6 +441,25 @@ final class LOFTViewModelUpdateTests {
     private func makeModel(_ composition: AppComposition) throws -> LOFTViewModel {
         let suite = home.appending(path: "defaults").path(percentEncoded: false)
         return LOFTViewModel(composition: composition, defaults: try #require(UserDefaults(suiteName: suite)))
+    }
+
+    @Test func launchResealsPasswordsFromTheOldBuildBeforeAnyCredentialIsUsed() async throws {
+        let keychain = TestKeychain()
+        let account = StoredAccount(id: AccountID(rawValue: "owner")!, label: "Owner", username: "owner")
+        keychain.plant(service: AccountPassword.keychainService, account: account.id.rawValue, secret: Data("test-only".utf8), seal: "old-build")
+        let composition = TestComposition.make(
+            home: home,
+            credentials: KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "new-build"))
+        )
+        try composition.accountStore.upsert(account)
+        let model = try makeModel(composition)
+
+        model.launch()
+        await model.launchSeal?.value
+
+        #expect(keychain.seal(service: AccountPassword.keychainService, account: account.id.rawValue) == "new-build")
+        #expect(try keychain.copy(service: AccountPassword.keychainService, account: account.id.rawValue) == Data("test-only".utf8))
+        await model.prepareForTermination()
     }
 
     @Test func theModeIsStoredAndTimingSavesKeepIt() async throws {

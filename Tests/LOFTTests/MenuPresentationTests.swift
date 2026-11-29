@@ -246,9 +246,9 @@ struct StatusTextTests {
 
     @Test func reasonsNeverCarryHostsOrAccounts() {
         let summary = StatusText.summary(of: .authenticationRejected(PreviewFixtures.homeWebDAV.id), routes: Self.routes)
-        #expect(summary == "WebDAV: Authentication rejected (401/403)")
+        #expect(summary == "WebDAV: Authentication rejected (401)")
         #expect(!summary.contains("example"))
-        #expect(StatusText.summary(of: .authenticationRejected(.webDAV)) == "WebDAV: Authentication rejected (401/403)")
+        #expect(StatusText.summary(of: .authenticationRejected(.webDAV)) == "WebDAV: Authentication rejected (401)")
         #expect(StatusText.summary(of: .authenticationRejected(.smb)) == "SMB: Authentication rejected")
     }
 

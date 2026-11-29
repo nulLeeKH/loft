@@ -156,12 +156,13 @@ struct ProbeVerdictTextTests {
     @Test(arguments: [
         (ProbeResult.ok, "OK"),
         (.unreachable, "Unreachable"),
-        (.rejected(.authentication), "Authentication rejected (401/403)"),
+        (.rejected(.authentication), "Authentication rejected (401)"),
         (.rejected(.expectedRootUnavailable(path: "home")), "Folder “home” not found (404)"),
         (.rejected(.endpoint(.redirected(status: 301))), "Redirected (301), check the address and HTTPS/HTTP"),
         (.rejected(.endpoint(.tlsCertificateRejected)), "TLS certificate error"),
         (.rejected(.endpoint(.tlsNotSpoken)), "No HTTPS on this port, try HTTP"),
         (.rejected(.endpoint(.notWebDAV)), "Not a WebDAV server, check the address and port"),
+        (.rejected(.endpoint(.forbidden)), "Access forbidden (403)"),
         (.rejected(.configUnlockFailed), "Couldn’t unlock config"),
     ])
     func webDAVVerdictsNameTheCause(result: ProbeResult, expected: String) {
@@ -178,13 +179,14 @@ struct ProbeVerdictTextTests {
             [(Self.smb, .ok), (Self.webDAV, .rejected(.authentication))],
             routes: Self.routes
         )
-        #expect(summary == "SMB: OK · WebDAV: Authentication rejected (401/403)")
+        #expect(summary == "SMB: OK · WebDAV: Authentication rejected (401)")
     }
 
     @Test func attentionSummariesNameTheFolderAndTheEndpointProblem() {
         #expect(StatusText.summary(of: .expectedRootUnavailable(Self.webDAV, path: "home"), routes: Self.routes) == "WebDAV: Folder “home” not found (404)")
         #expect(StatusText.summary(of: .endpointRejected(Self.webDAV, .tlsCertificateRejected), routes: Self.routes) == "WebDAV: TLS certificate error")
         #expect(StatusText.isFixableInSetup(.endpointRejected(Self.webDAV, .notWebDAV)))
+        #expect(StatusText.isFixableInSetup(.endpointRejected(Self.webDAV, .forbidden)))
     }
 }
 
@@ -192,7 +194,7 @@ struct ProbeVerdictTextTests {
 struct MinimalChromeTests {
     @Test func theFooterCarriesVersionAndCredit() {
         #expect(AppInfo.footer == "LOFT \(AppInfo.version()) · Built by BURGESS1977™")
-        #expect(AppInfo.unbundledVersion == "0.1.1")
+        #expect(AppInfo.unbundledVersion == "0.1.2")
     }
 
     @Test func noAboutPanelIsLeftInTheSources() throws {

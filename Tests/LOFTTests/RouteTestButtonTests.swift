@@ -135,7 +135,7 @@ struct RouteTestBoardTests {
     @Test func failuresUseTheSharedProbeWording() {
         #expect(StatusText.routeTest(.ok, .smb) == .ok)
         #expect(StatusText.routeTest(.unreachable, .smb) == .failed("Unreachable"))
-        #expect(StatusText.routeTest(.rejected(.authentication), .webDAV) == .failed("Authentication rejected (401/403)"))
+        #expect(StatusText.routeTest(.rejected(.authentication), .webDAV) == .failed("Authentication rejected (401)"))
         #expect(StatusText.routeTest(.rejected(.expectedRootUnavailable(path: "media")), .smb) == .failed("Folder “media” not found"))
     }
 }

@@ -109,6 +109,9 @@ public enum ProbeOutcomeClassifier {
         "unauthorized", "forbidden",
         "\": 530 ", "not logged in", "login incorrect", "login authentication failed",
     ]
+    /// HTTP `403` is a refusal of access, not of the password, so it is told apart from `401`.
+    static let forbiddenMarkers = ["403 forbidden"]
+    static let unauthorizedMarkers = ["401 unauthorized"]
     static let networkMarkers = [
         "connection refused", "no route to host", "network is unreachable", "i/o timeout",
         "no such host", "context deadline exceeded", "connection reset", "tls handshake timeout",
@@ -144,6 +147,7 @@ public enum ProbeOutcomeClassifier {
         let looksLikeNetworkFailure = contains(message, networkMarkers) && !isAuthenticationFailure
         if result.exitCode == rcloneTemporaryErrorExit || looksLikeNetworkFailure { return .unreachable }
 
+        if contains(message, forbiddenMarkers), !contains(message, unauthorizedMarkers) { return .rejected(.endpoint(.forbidden)) }
         if isAuthenticationFailure || result.exitCode == rcloneFatalErrorExit { return .rejected(.authentication) }
         if contains(message, notWebDAVMarkers) { return .rejected(.endpoint(.notWebDAV)) }
         if result.exitCode == rcloneDirectoryNotFoundExit || contains(message, missingDirectoryMarkers) {

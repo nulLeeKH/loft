@@ -4,19 +4,25 @@ import LOFTCore
 import Testing
 @testable import LOFTPlatform
 
-/// Engine paths that stop before any process launch. `/usr/bin/true` stands in for rclone and is never run.
+/// Engine paths that stop before any real mount. `/usr/bin/true` or a tiny script stands in for rclone.
 @Suite struct RcloneNFSMountEngineTests {
     private func makeEngine(
         _ temporary: TemporaryDirectory,
         runner: ScriptedCommandRunner,
-        redirects: ScriptedRedirectChecker = ScriptedRedirectChecker()
+        redirects: ScriptedRedirectChecker = ScriptedRedirectChecker(),
+        rclone: URL = URL(filePath: "/usr/bin/true"),
+        mountTable: MountTable = .system
     ) -> RcloneNFSMountEngine {
-        RcloneNFSMountEngine(
+        var timeouts = EngineTimeouts()
+        timeouts.statusPoll = .milliseconds(20)
+        return RcloneNFSMountEngine(
             paths: LOFTPaths(home: temporary.url),
-            rcloneLocator: RcloneLocator(candidates: [URL(filePath: "/usr/bin/true")]),
+            rcloneLocator: RcloneLocator(candidates: [rclone]),
             secretHelper: URL(filePath: "/Applications/LOFT.app/Contents/MacOS/LOFT"),
             runner: runner,
-            redirectChecker: redirects
+            redirectChecker: redirects,
+            timeouts: timeouts,
+            mountTable: mountTable
         )
     }
 
@@ -118,6 +124,104 @@ import Testing
     @Test func nothingIsAdoptedWithoutALoftMount() async throws {
         let temporary = try TemporaryDirectory()
         #expect(await makeEngine(temporary, runner: ScriptedCommandRunner()).adoptExistingMount(profile: Sample.profile()) == nil)
+    }
+
+    @Test func anOrphanedLoopbackMountIsUnmountedWithoutForceAndRemounted() async throws {
+        let temporary = try TemporaryDirectory()
+        let launched = temporary.child("rclone-launched")
+        let rclone = temporary.child("fake-rclone")
+        try Data("#!/bin/sh\n/usr/bin/touch '\(launched.path(percentEncoded: false))'\n/bin/sleep 2\n".utf8).write(to: rclone)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: rclone.path(percentEncoded: false))
+        let mountPoint = temporary.child("Mounts/Home NAS")
+        try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+
+        let table = StagedMountTable(.loopbackNFS)
+        table.remountsOnceExists(launched)
+        let runner = ScriptedCommandRunner(replies: [{ invocation in
+            guard invocation.executable == MountCommands.umount else { return nil }
+            table.clear()
+            return CommandResult(exitCode: 0)
+        }])
+        let engine = makeEngine(temporary, runner: runner, rclone: rclone, mountTable: table.mountTable)
+
+        try await engine.mount(.smb, profile: Sample.profile())
+
+        #expect(runner.invocations.map(\.executable) == [MountCommands.umount])
+        #expect(runner.invocations.allSatisfy { !$0.arguments.contains("force") })
+        #expect(runner.invocations.first?.arguments.last?.hasSuffix("Mounts/Home NAS") == true)
+        #expect(FileManager.default.fileExists(atPath: launched.path(percentEncoded: false)))
+    }
+
+    @Test func anOrphanedLoopbackMountThatStaysBusyIsLeftAlone() async throws {
+        let temporary = try TemporaryDirectory()
+        let mountPoint = temporary.child("Mounts/Home NAS")
+        try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+        let table = StagedMountTable(.loopbackNFS)
+        let runner = ScriptedCommandRunner(fallback: CommandResult(exitCode: 16, standardError: "umount: unmount(Home NAS): Resource busy"))
+        let engine = makeEngine(temporary, runner: runner, mountTable: table.mountTable)
+
+        await #expect(throws: MountFailure.mountPointOccupiedByForeignMount) {
+            try await engine.mount(.smb, profile: Sample.profile())
+        }
+        #expect(runner.invocations.map(\.executable) == [MountCommands.umount])
+        #expect(runner.invocations.allSatisfy { !$0.arguments.contains("force") })
+    }
+
+    @Test(arguments: [StagedMountTable.Mounted.externalDrive, .smbShare])
+    func aForeignMountIsNeverUnmounted(mounted: StagedMountTable.Mounted) async throws {
+        let temporary = try TemporaryDirectory()
+        let mountPoint = temporary.child("Mounts/Home NAS")
+        try FileManager.default.createDirectory(at: mountPoint, withIntermediateDirectories: true)
+        let runner = ScriptedCommandRunner()
+        let engine = makeEngine(temporary, runner: runner, mountTable: StagedMountTable(mounted).mountTable)
+
+        await #expect(throws: MountFailure.mountPointOccupiedByForeignMount) {
+            try await engine.mount(.smb, profile: Sample.profile())
+        }
+        #expect(runner.invocations.isEmpty)
+    }
+}
+
+/// Pretends something is mounted on every path it is asked about, without mounting anything.
+final class StagedMountTable: @unchecked Sendable {
+    enum Mounted: Sendable, CaseIterable {
+        case loopbackNFS
+        case externalDrive
+        case smbShare
+
+        func fileSystem(on path: String) -> MountedFileSystem {
+            switch self {
+            case .loopbackNFS: MountedFileSystem(source: "localhost:/", mountedOn: path, typeName: "nfs")
+            case .externalDrive: MountedFileSystem(source: "/dev/disk4s1", mountedOn: path, typeName: "apfs")
+            case .smbShare: MountedFileSystem(source: "//user@nas/share", mountedOn: path, typeName: "smbfs")
+            }
+        }
+    }
+
+    private let lock = NSLock()
+    private var mounted: Mounted?
+    private var remountMarker: URL?
+
+    init(_ mounted: Mounted) {
+        self.mounted = mounted
+    }
+
+    func clear() {
+        lock.withLock { mounted = nil }
+    }
+
+    /// Reports a fresh loopback export once `marker` exists, as a real rclone mount would.
+    func remountsOnceExists(_ marker: URL) {
+        lock.withLock { remountMarker = marker }
+    }
+
+    var mountTable: MountTable {
+        MountTable { [self] path in
+            let (current, marker) = lock.withLock { (mounted, remountMarker) }
+            if let current { return current.fileSystem(on: path) }
+            guard let marker, FileManager.default.fileExists(atPath: marker.path(percentEncoded: false)) else { return nil }
+            return Mounted.loopbackNFS.fileSystem(on: path)
+        }
     }
 }
 

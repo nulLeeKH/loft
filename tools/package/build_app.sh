@@ -5,8 +5,8 @@
 #   RCLONE_BINARY  official rclone binary to bundle    (default: see below)
 #   SIGN_IDENTITY  codesign identity                   (default: "-", ad hoc)
 #   LOFT_DIST_DIR  output directory                    (default: dist)
-#   LOFT_VERSION   CFBundleShortVersionString          (default: 0.1.1)
-#   LOFT_BUILD     CFBundleVersion                     (default: 2)
+#   LOFT_VERSION   CFBundleShortVersionString          (default: 0.1.2)
+#   LOFT_BUILD     CFBundleVersion                     (default: 3)
 #
 # rclone is taken from the first of:
 #   1. $RCLONE_BINARY
@@ -24,8 +24,8 @@ VENDORED_RCLONE_LICENSE="vendor/rclone/COPYING"
 SYSTEM_RCLONE="/usr/local/bin/rclone"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 DIST_DIR="${LOFT_DIST_DIR:-dist}"
-VERSION="${LOFT_VERSION:-0.1.1}"
-BUILD="${LOFT_BUILD:-2}"
+VERSION="${LOFT_VERSION:-0.1.2}"
+BUILD="${LOFT_BUILD:-3}"
 
 APP="$DIST_DIR/LOFT.app"
 CONTENTS="$APP/Contents"

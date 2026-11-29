@@ -85,7 +85,7 @@ final class UpdateController {
     private var canStartCheck: Bool {
         switch stage {
         case .idle, .upToDate, .available, .failed: true
-        case .checking, .downloading, .readyToInstall, .waitingForIdle, .installing: false
+        case .checking, .downloading, .verifying, .readyToInstall, .waitingForIdle, .installing: false
         }
     }
 
@@ -111,9 +111,11 @@ final class UpdateController {
         }
         if staged?.manifest != manifest {
             discardStaged()
-            stage = .downloading(manifest)
+            stage = .downloading(manifest, .starting)
             do throws(UpdateFailure) {
-                staged = try await services.installer.stageUpdate(manifest: manifest)
+                staged = try await services.installer.stageUpdate(manifest: manifest) { [weak self] step in
+                    await self?.report(step, for: manifest)
+                }
             } catch {
                 stage = .failed(error)
                 return
@@ -127,10 +129,22 @@ final class UpdateController {
         }
     }
 
+    /// Ignores a late report once staging has moved on, so a finished download never flickers back.
+    private func report(_ step: StagingProgress, for manifest: UpdateManifest) {
+        switch (stage, step) {
+        case (.downloading(let current, _), .downloading(let progress)) where current == manifest:
+            stage = .downloading(manifest, progress)
+        case (.downloading(let current, _), .verifying) where current == manifest:
+            stage = .verifying(manifest)
+        default:
+            break
+        }
+    }
+
     // MARK: - Mode
 
     func setMode(_ newMode: UpdateMode) async {
-        guard newMode != mode else { return }
+        guard newMode != mode, !presentation.locksModePicker else { return }
         guard saveMode(newMode) else {
             notice = "Couldn’t save the settings file."
             return

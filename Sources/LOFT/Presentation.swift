@@ -6,7 +6,7 @@ import LOFTCore
 enum AppInfo {
     static let credit = "Built by BURGESS1977™"
     /// The version `build_app.sh` stamps by default, shown when running outside an app bundle.
-    static let unbundledVersion = "0.1.1"
+    static let unbundledVersion = "0.1.2"
 
     static func version(in bundle: Bundle = .main) -> String {
         bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? unbundledVersion
@@ -323,6 +323,18 @@ extension UpdateManifest {
     var versionLabel: String { "v\(semanticVersion?.description ?? version)" }
 }
 
+extension DownloadProgress {
+    static let bytesPerMegabyte: Int64 = 1024 * 1024
+
+    /// ` (14 / 30 MB)`, ` (14 MB)` without a known total, and nothing before the first megabyte of an unknown total.
+    var sizeSuffix: String {
+        let received = receivedBytes / Self.bytesPerMegabyte
+        guard let expectedBytes else { return received > 0 ? " (\(received) MB)" : "" }
+        let total = max(1, (expectedBytes + Self.bytesPerMegabyte / 2) / Self.bytesPerMegabyte)
+        return " (\(min(received, total)) / \(total) MB)"
+    }
+}
+
 /// A button in the Updates section.
 enum UpdateAction: Equatable, Identifiable {
     case check(isEnabled: Bool)
@@ -387,10 +399,11 @@ struct UpdatePresentation: Equatable {
         case .checking: "Checking for updates…"
         case .upToDate: "LOFT \(currentVersion) is the latest version."
         case .available(let manifest): "LOFT \(manifest.versionLabel) is available."
-        case .downloading(let manifest): "Downloading and verifying \(manifest.versionLabel)…"
+        case .downloading(let manifest, let progress): "Downloading LOFT \(manifest.versionLabel)\(progress.sizeSuffix)…"
+        case .verifying(let manifest): "Verifying LOFT \(manifest.versionLabel)…"
         case .readyToInstall(let manifest, _): "\(manifest.versionLabel) is downloaded and verified."
         case .waitingForIdle(let manifest): "\(manifest.versionLabel) is ready. Waiting for disks to finish…"
-        case .installing(let manifest): "Installing \(manifest.versionLabel)…"
+        case .installing(let manifest): "Installing LOFT \(manifest.versionLabel)…"
         case .failed(let failure): StatusText.updateFailure(failure)
         }
     }
@@ -410,7 +423,15 @@ struct UpdatePresentation: Equatable {
 
     var isInProgress: Bool {
         switch stage {
-        case .checking, .downloading, .installing, .waitingForIdle: true
+        case .checking, .downloading, .verifying, .installing, .waitingForIdle: true
+        default: false
+        }
+    }
+
+    /// The mode cannot change mid-check, mid-download or mid-install. Waiting for idle disks can still be called off.
+    var locksModePicker: Bool {
+        switch stage {
+        case .checking, .downloading, .verifying, .installing: true
         default: false
         }
     }
@@ -421,7 +442,7 @@ struct UpdatePresentation: Equatable {
             [.check(isEnabled: true)]
         case .checking:
             knownManifest == nil ? [.check(isEnabled: false)] : [.download(downloadURL), .check(isEnabled: false)]
-        case .downloading, .installing:
+        case .downloading, .verifying, .installing:
             [.download(downloadURL), .check(isEnabled: false)]
         case .available:
             [.download(downloadURL), .check(isEnabled: true)]

@@ -9,6 +9,8 @@ public enum EndpointProblem: Sendable, Equatable {
     case tlsNotSpoken
     /// Something answered, but not WebDAV: `405 Method Not Allowed` or a non-XML reply.
     case notWebDAV
+    /// `403 Forbidden`: the login may be fine, but the server, a firewall or a proxy refuses access.
+    case forbidden
 }
 
 public enum ProbeRejection: Sendable, Equatable {

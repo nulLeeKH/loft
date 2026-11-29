@@ -482,6 +482,37 @@ enum VendoredRclone {
         #expect(keychain.seal(service: Self.service, account: "item") == nil)
     }
 
+    @Test func oneLaunchPassResealsEveryStalePasswordAndConfigSecret() throws {
+        let keychain = InMemoryKeychain()
+        let configService = ConfigSecret.keychainService
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "old-build")
+        keychain.plant(service: Self.service, account: "current", secret: Data("fresh".utf8), seal: "new-build")
+        keychain.plant(service: configService, account: Sample.profileID.rawValue, secret: Data(Sample.configSecret.utf8), seal: nil)
+        let store = KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "new-build"))
+        let missing = AccountID(rawValue: "missing")!
+
+        let resealed = store.resealAllIfNeeded(accounts: [Sample.account, AccountID(rawValue: "current")!, missing], profiles: [Sample.profileID])
+
+        #expect(resealed == 2)
+        #expect(keychain.seal(service: Self.service, account: Sample.account.rawValue) == "new-build")
+        #expect(keychain.seal(service: configService, account: Sample.profileID.rawValue) == "new-build")
+        #expect(try keychain.copy(service: configService, account: Sample.profileID.rawValue) == Data(Sample.configSecret.utf8))
+        #expect(try keychain.copy(service: Self.service, account: Sample.account.rawValue) == Data(Sample.nasPassword.utf8))
+        #expect(!keychain.exists(service: Self.service, account: missing.rawValue))
+        #expect(keychain.copies(service: Self.service) == 2)
+        #expect(keychain.copies(service: configService) == 2)
+    }
+
+    @Test func aLaunchPassOverCurrentItemsReadsNoSecrets() {
+        let keychain = InMemoryKeychain()
+        keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "this-build")
+        let store = KeychainCredentialStore(keychain: keychain, resealer: KeychainResealer(build: "this-build"))
+
+        #expect(store.resealAllIfNeeded(accounts: [Sample.account], profiles: [Sample.profileID]) == 0)
+        #expect(keychain.copies(service: Self.service) == 0)
+        #expect(keychain.copies(service: ConfigSecret.keychainService) == 0)
+    }
+
     @Test func aFailedResealStillReturnsThePasswordJustRead() throws {
         let keychain = InMemoryKeychain()
         keychain.plant(service: Self.service, account: Sample.account.rawValue, secret: Data(Sample.nasPassword.utf8), seal: "old-build")

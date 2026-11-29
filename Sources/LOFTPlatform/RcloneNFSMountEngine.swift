@@ -11,6 +11,7 @@ public struct EngineTimeouts: Sendable, Equatable {
     public var unmountCommand: Duration = .seconds(15)
     public var processExit: Duration = .seconds(10)
     public var statusPoll: Duration = .milliseconds(250)
+    public var staleMountClear: Duration = .seconds(3)
 
     public init() {}
 
@@ -39,6 +40,7 @@ public actor RcloneNFSMountEngine: MountEngine {
     private let redirectChecker: any WebDAVRedirectChecking
     private let options: RcloneMountOptions
     private let timeouts: EngineTimeouts
+    private let mountTable: MountTable
 
     private var sessions: [ProfileID: MountSession] = [:]
     private var busyProfiles: Set<ProfileID> = []
@@ -50,7 +52,8 @@ public actor RcloneNFSMountEngine: MountEngine {
         runner: any CommandRunning = ProcessCommandRunner(),
         redirectChecker: any WebDAVRedirectChecking = URLSessionRedirectChecker(),
         options: RcloneMountOptions = .standard,
-        timeouts: EngineTimeouts = .standard
+        timeouts: EngineTimeouts = .standard,
+        mountTable: MountTable = .system
     ) {
         self.paths = paths
         self.store = ProfileStore(paths: paths)
@@ -60,6 +63,7 @@ public actor RcloneNFSMountEngine: MountEngine {
         self.redirectChecker = redirectChecker
         self.options = options
         self.timeouts = timeouts
+        self.mountTable = mountTable
         (exits, exitContinuation) = AsyncStream.makeStream(of: EngineExit.self)
     }
 
@@ -123,14 +127,19 @@ public actor RcloneNFSMountEngine: MountEngine {
         } catch {
             throw .mountPointUnsafe(.ownerMismatch)
         }
-        let guardian = MountPointGuard(mountPoint: mountPoint)
+        let guardian = MountPointGuard(mountPoint: mountPoint, mountTable: mountTable)
 
         if let existing = sessions[profile.id], existing.route == route, guardian.mountedFileSystem()?.isLoopbackNFS == true {
             return
         }
-        if guardian.mountedFileSystem() != nil {
-            guard await adoptExistingMount(profile: profile) == route else { throw .mountPointOccupiedByForeignMount }
-            return
+        if let mounted = guardian.mountedFileSystem() {
+            if let adopted = await adoptExistingMount(profile: profile) {
+                guard adopted == route else { throw .mountPointOccupiedByForeignMount }
+                return
+            }
+            guard mounted.isLoopbackNFS, await clearOrphanedLoopbackMount(at: guardian) else {
+                throw .mountPointOccupiedByForeignMount
+            }
         }
 
         switch guardian.prepare() {
@@ -161,6 +170,18 @@ public actor RcloneNFSMountEngine: MountEngine {
         child.onExit { [weak self] status in
             Task { await self?.engineProcessExited(profileID, token: session.token, status: status) }
         }
+    }
+
+    /// A loopback NFS export with no rclone left to answer for it is what a crashed or force-quit LOFT leaves
+    /// behind. It is unmounted without force, so files still open on it keep it mounted and the mount fails.
+    private func clearOrphanedLoopbackMount(at guardian: MountPointGuard) async -> Bool {
+        guard await unmountWithoutForce(guardian.mountPoint) else { return false }
+        let deadline = ContinuousClock.now.advanced(by: timeouts.staleMountClear)
+        while guardian.mountedFileSystem() != nil {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: timeouts.statusPoll)
+        }
+        return true
     }
 
     /// Success means `statfs` shows rclone's loopback NFS export on the mount point. A live process or RC
@@ -220,7 +241,7 @@ public actor RcloneNFSMountEngine: MountEngine {
         defer { busyProfiles.remove(profile.id) }
 
         guard let mountPoint = try? paths.mountPoint(for: profile) else { throw UnmountRefusal(cause: .volumeBusy) }
-        let guardian = MountPointGuard(mountPoint: mountPoint)
+        let guardian = MountPointGuard(mountPoint: mountPoint, mountTable: mountTable)
         guard guardian.mountedFileSystem() != nil else {
             sessions[profile.id] = nil
             guardian.lock()
@@ -258,7 +279,7 @@ public actor RcloneNFSMountEngine: MountEngine {
     /// Read-only: it never unmounts, signals rclone or touches the cache.
     public func busyCause(profile: NASProfile) async -> BusyCause? {
         guard let mountPoint = try? paths.mountPoint(for: profile) else { return .volumeBusy }
-        guard MountPointGuard(mountPoint: mountPoint).mountedFileSystem() != nil else { return nil }
+        guard MountPointGuard(mountPoint: mountPoint, mountTable: mountTable).mountedFileSystem() != nil else { return nil }
         if sessions[profile.id] == nil, await adoptExistingMount(profile: profile) == nil { return .volumeBusy }
         guard let session = sessions[profile.id] else { return .volumeBusy }
         let client = RcloneRCClient(socketPath: session.socket.path(percentEncoded: false), timeout: .seconds(5))
@@ -315,7 +336,7 @@ public actor RcloneNFSMountEngine: MountEngine {
     public func adoptExistingMount(profile: NASProfile) async -> RouteID? {
         if let session = sessions[profile.id] { return session.route }
         guard let mountPoint = try? paths.mountPoint(for: profile),
-              MountPointGuard(mountPoint: mountPoint).mountedFileSystem()?.isLoopbackNFS == true else { return nil }
+              MountPointGuard(mountPoint: mountPoint, mountTable: mountTable).mountedFileSystem()?.isLoopbackNFS == true else { return nil }
 
         let socket = paths.profile(profile.id).rcSocket
         let client = RcloneRCClient(socketPath: socket.path(percentEncoded: false), timeout: .seconds(2))
@@ -336,7 +357,7 @@ public actor RcloneNFSMountEngine: MountEngine {
     private func engineProcessExited(_ profileID: ProfileID, token: UUID, status: Int32?) {
         guard let session = sessions[profileID], session.token == token else { return }
         sessions[profileID] = nil
-        let guardian = MountPointGuard(mountPoint: session.mountPoint)
+        let guardian = MountPointGuard(mountPoint: session.mountPoint, mountTable: mountTable)
         if guardian.mountedFileSystem() == nil {
             unlink(session.socket.path(percentEncoded: false))
             guardian.lock()

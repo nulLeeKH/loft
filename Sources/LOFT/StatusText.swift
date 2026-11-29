@@ -106,7 +106,7 @@ enum StatusText {
     }
 
     static func authenticationRejected(_ mountProtocol: MountProtocol) -> String {
-        mountProtocol == .webDAV ? "Authentication rejected (401/403)" : "Authentication rejected"
+        mountProtocol == .webDAV ? "Authentication rejected (401)" : "Authentication rejected"
     }
 
     static func folderNotFound(_ path: String, _ mountProtocol: MountProtocol) -> String {
@@ -120,6 +120,7 @@ enum StatusText {
         case .tlsNotSpoken where mountProtocol == .ftp: "No TLS on this port, try another FTP mode"
         case .tlsNotSpoken: "No HTTPS on this port, try HTTP"
         case .notWebDAV: "Not a WebDAV server, check the address and port"
+        case .forbidden: "Access forbidden (403)"
         }
     }
 

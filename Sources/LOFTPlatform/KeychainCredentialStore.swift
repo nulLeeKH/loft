@@ -80,6 +80,13 @@ public final class KeychainResealer: Sendable {
         handled.withLock { _ = $0.insert(key) }
     }
 
+    /// Reads only the item's seal attribute, which never prompts.
+    public func needsReseal(_ keychain: any KeychainAccessing, service: String, account: String) -> Bool {
+        let key = "\(service)\u{1F}\(account)"
+        guard !handled.withLock({ $0.contains(key) }) else { return false }
+        return keychain.exists(service: service, account: account) && keychain.seal(service: service, account: account) != build
+    }
+
     /// Tries twice. A duplicate means another LOFT process re-sealed the same item in the meantime.
     private func writeBack(_ keychain: any KeychainAccessing, service: String, account: String, secret: Data) -> Bool {
         for _ in 0..<2 {
@@ -261,6 +268,23 @@ public struct KeychainCredentialStore: CredentialStore {
 
     public func deletePassword(for account: AccountID) throws(KeychainError) {
         try keychain.delete(service: accountService, account: account.rawValue)
+    }
+
+    // MARK: - Re-sealing
+
+    /// Re-seals every stored password and config secret another build wrote, in one pass, so macOS asks
+    /// right after an update instead of at some later first use. Returns how many items were re-sealed.
+    @discardableResult
+    public func resealAllIfNeeded(accounts: [AccountID], profiles: [ProfileID]) -> Int {
+        let items = accounts.map { (accountService, $0.rawValue) } + profiles.map { (service, $0.rawValue) }
+        return items.filter { resealIfNeeded(service: $0.0, account: $0.1) }.count
+    }
+
+    private func resealIfNeeded(service: String, account: String) -> Bool {
+        guard resealer.needsReseal(keychain, service: service, account: account),
+              var secret = try? keychain.copy(service: service, account: account) else { return false }
+        defer { secret.resetBytes(in: secret.startIndex..<secret.endIndex) }
+        return (try? resealer.resealIfNeeded(keychain, service: service, account: account, secret: secret)) != nil
     }
 }
 

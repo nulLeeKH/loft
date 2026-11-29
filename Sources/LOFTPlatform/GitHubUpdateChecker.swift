@@ -5,8 +5,20 @@ import LOFTCore
 public protocol UpdateTransport: Sendable {
     /// The body of a `GET`, refused once it would exceed `maximumBytes`.
     func fetch(_ url: URL, timeout: Duration, maximumBytes: Int) async throws(UpdateFailure) -> Data
-    /// Saves the body of a `GET` at `destination`, which must not exist yet.
-    func download(_ url: URL, to destination: URL, timeout: Duration, maximumBytes: Int) async throws(UpdateFailure)
+    /// Saves the body of a `GET` at `destination`, which must not exist yet, reporting progress now and then.
+    func download(
+        _ url: URL,
+        to destination: URL,
+        timeout: Duration,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (DownloadProgress) async -> Void
+    ) async throws(UpdateFailure)
+}
+
+extension UpdateTransport {
+    public func download(_ url: URL, to destination: URL, timeout: Duration, maximumBytes: Int) async throws(UpdateFailure) {
+        try await download(url, to: destination, timeout: timeout, maximumBytes: maximumBytes, progress: { _ in })
+    }
 }
 
 /// `URLSession` with an ephemeral, cookie-less, cache-less configuration. Redirects are followed only
@@ -45,25 +57,77 @@ public struct URLSessionUpdateTransport: UpdateTransport {
         return body
     }
 
-    public func download(_ url: URL, to destination: URL, timeout: Duration, maximumBytes: Int) async throws(UpdateFailure) {
+    public static let progressReportInterval: Int64 = 512 * 1024
+    static let writeChunkBytes = 64 * 1024
+
+    /// Streams the body straight to disk, reporting progress every `progressReportInterval` bytes and at the end.
+    public func download(
+        _ url: URL,
+        to destination: URL,
+        timeout: Duration,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (DownloadProgress) async -> Void
+    ) async throws(UpdateFailure) {
         let session = makeSession(timeout: timeout)
         defer { session.invalidateAndCancel() }
-        let downloaded: URL
+        let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (downloaded, response) = try await session.download(for: request(url, timeout: timeout))
+            (bytes, response) = try await session.bytes(for: request(url, timeout: timeout))
         } catch {
             throw .networkUnavailable
         }
-        defer { try? FileManager.default.removeItem(at: downloaded) }
         try Self.requireSuccess(response, notFound: .serverError(status: 404))
-        let size = (try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
-        guard size <= maximumBytes else { throw .bundleInvalid }
+        let limit = Int64(maximumBytes)
+        let expected = response.expectedContentLength > 0 ? response.expectedContentLength : nil
+        if let expected, expected > limit { throw .bundleInvalid }
+
+        guard !FileManager.default.fileExists(atPath: destination.plainPath),
+              FileManager.default.createFile(atPath: destination.plainPath, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let file = try? FileHandle(forWritingTo: destination) else {
+            throw .installFailed
+        }
+        var completed = false
+        defer {
+            try? file.close()
+            if !completed { try? FileManager.default.removeItem(at: destination) }
+        }
+
+        var received: Int64 = 0
+        var lastReported: Int64 = 0
+        var chunk = Data()
+        chunk.reserveCapacity(Self.writeChunkBytes)
+        await progress(DownloadProgress(receivedBytes: 0, expectedBytes: expected))
         do {
-            try FileManager.default.moveItem(at: downloaded, to: destination)
+            for try await byte in bytes {
+                guard received < limit else { throw UpdateFailure.bundleInvalid }
+                chunk.append(byte)
+                received += 1
+                guard chunk.count >= Self.writeChunkBytes else { continue }
+                try Self.write(&chunk, to: file)
+                if received - lastReported >= Self.progressReportInterval {
+                    lastReported = received
+                    await progress(DownloadProgress(receivedBytes: received, expectedBytes: expected))
+                }
+            }
+            try Self.write(&chunk, to: file)
+        } catch let failure as UpdateFailure {
+            throw failure
+        } catch {
+            throw .networkUnavailable
+        }
+        await progress(DownloadProgress(receivedBytes: received, expectedBytes: expected))
+        completed = true
+    }
+
+    private static func write(_ chunk: inout Data, to file: FileHandle) throws(UpdateFailure) {
+        guard !chunk.isEmpty else { return }
+        do {
+            try file.write(contentsOf: chunk)
         } catch {
             throw .installFailed
         }
+        chunk.removeAll(keepingCapacity: true)
     }
 
     private func makeSession(timeout: Duration) -> URLSession {

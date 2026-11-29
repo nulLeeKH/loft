@@ -14,6 +14,21 @@ public struct MountedFileSystem: Sendable, Equatable {
     }
 }
 
+/// Answers what is mounted exactly on a path. Swappable so tests can stage mounts without mounting anything.
+public struct MountTable: Sendable {
+    public static let system = MountTable { MountPointGuard.mountedFileSystem(at: $0) }
+
+    private let lookup: @Sendable (String) -> MountedFileSystem?
+
+    public init(lookup: @escaping @Sendable (String) -> MountedFileSystem?) {
+        self.lookup = lookup
+    }
+
+    public func mountedFileSystem(at path: String) -> MountedFileSystem? {
+        lookup(path)
+    }
+}
+
 /// Keeps a mount point locked while unmounted and verifies it right before every mount.
 public struct MountPointGuard: Sendable {
     public static let lockedPermissions: mode_t = 0o555
@@ -21,10 +36,12 @@ public struct MountPointGuard: Sendable {
 
     public let mountPoint: URL
     public let usesImmutableFlag: Bool
+    public let mountTable: MountTable
 
-    public init(mountPoint: URL, usesImmutableFlag: Bool = true) {
+    public init(mountPoint: URL, usesImmutableFlag: Bool = true, mountTable: MountTable = .system) {
         self.mountPoint = mountPoint.standardizedFileURL
         self.usesImmutableFlag = usesImmutableFlag
+        self.mountTable = mountTable
     }
 
     var path: String { mountPoint.plainPath }
@@ -83,7 +100,7 @@ public struct MountPointGuard: Sendable {
 
     /// `nil` unless something is mounted exactly on this directory (compared after `realpath`).
     public func mountedFileSystem() -> MountedFileSystem? {
-        Self.mountedFileSystem(at: path)
+        mountTable.mountedFileSystem(at: path)
     }
 
     public static func mountedFileSystem(at path: String) -> MountedFileSystem? {

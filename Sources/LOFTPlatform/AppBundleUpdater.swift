@@ -90,11 +90,25 @@ public struct AppBundleUpdater: Sendable {
     // MARK: - Stage
 
     public func stageUpdate(manifest: UpdateManifest) async throws(UpdateFailure) -> StagedUpdate {
+        try await stageUpdate(manifest: manifest, progress: { _ in })
+    }
+
+    public func stageUpdate(
+        manifest: UpdateManifest,
+        progress: @escaping @Sendable (StagingProgress) async -> Void
+    ) async throws(UpdateFailure) -> StagedUpdate {
         try verifier.verifyManifest(manifest)
         let directory = try makePrivateDirectory()
         do {
             let archive = directory.appending(path: "update.tar.gz")
-            try await transport.download(manifest.archiveURL, to: archive, timeout: Self.downloadTimeout, maximumBytes: Self.maximumArchiveBytes)
+            try await transport.download(
+                manifest.archiveURL,
+                to: archive,
+                timeout: Self.downloadTimeout,
+                maximumBytes: Self.maximumArchiveBytes,
+                progress: { await progress(.downloading($0)) }
+            )
+            await progress(.verifying)
             try verifier.verify(archiveAt: archive, against: manifest)
 
             let unpacked = directory.appending(path: "unpacked", directoryHint: .isDirectory)

@@ -113,10 +113,19 @@ final class ScriptedInstaller: UpdateInstalling, @unchecked Sendable {
     private var stageFailure: UpdateFailure?
     private var installFailure: UpdateFailure?
     private var record = (staged: 0, installed: 0, discarded: 0, disconnectRequests: 0)
+    private var progressSteps: [StagingProgress]
+    private let afterEachStep: @Sendable () async -> Void
 
-    init(stageFailure: UpdateFailure? = nil, installFailure: UpdateFailure? = nil) {
+    init(
+        stageFailure: UpdateFailure? = nil,
+        installFailure: UpdateFailure? = nil,
+        progressSteps: [StagingProgress] = [],
+        afterEachStep: @escaping @Sendable () async -> Void = {}
+    ) {
         self.stageFailure = stageFailure
         self.installFailure = installFailure
+        self.progressSteps = progressSteps
+        self.afterEachStep = afterEachStep
     }
 
     var stagedCount: Int { lock.withLock { record.staged } }
@@ -124,8 +133,15 @@ final class ScriptedInstaller: UpdateInstalling, @unchecked Sendable {
     var discardedCount: Int { lock.withLock { record.discarded } }
     var disconnectRequests: Int { lock.withLock { record.disconnectRequests } }
 
-    func stageUpdate(manifest: UpdateManifest) async throws(UpdateFailure) -> StagedUpdate {
+    func stageUpdate(
+        manifest: UpdateManifest,
+        progress: @escaping @Sendable (StagingProgress) async -> Void
+    ) async throws(UpdateFailure) -> StagedUpdate {
         if let failure = lock.withLock({ stageFailure }) { throw failure }
+        for step in lock.withLock({ progressSteps }) {
+            await progress(step)
+            await afterEachStep()
+        }
         lock.withLock { record.staged += 1 }
         return UpdateTestKit.staged(manifest)
     }

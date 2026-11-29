@@ -134,11 +134,21 @@ import Testing
         // rclone 1.76 webdav, wrong password, whole server and one folder.
         "NOTICE: Failed to lsd with 2 errors: last error was: couldn't list files: 401 Unauthorized: 401 Unauthorized",
         "CRITICAL: Failed to create file system for \"loft_webdav:home\": read metadata failed: 401 Unauthorized: 401 Unauthorized",
-        "NOTICE: Failed to lsd with 2 errors: last error was: couldn't list files: 403 Forbidden",
+        "NOTICE: Failed to lsd with 2 errors: last error was: couldn't list files: 401 Unauthorized: 403 Forbidden",
     ])
     func credentialFailuresAreAuthenticationRejections(stderr: String) {
         #expect(classify(1, stderr) == .rejected(.authentication))
         #expect(classify(1, stderr, folder: "home") == .rejected(.authentication))
+    }
+
+    @Test(arguments: [
+        "NOTICE: Failed to lsd with 2 errors: last error was: couldn't list files: 403 Forbidden",
+        "CRITICAL: Failed to create file system for \"loft_webdav:home\": read metadata failed: 403 Forbidden: 403 Forbidden",
+    ])
+    func aForbiddenAnswerIsToldApartFromAWrongPassword(stderr: String) {
+        #expect(classify(1, stderr) == .rejected(.endpoint(.forbidden)))
+        #expect(classify(1, stderr, folder: "home") == .rejected(.endpoint(.forbidden)))
+        #expect(classify(1, stderr + " dial tcp: connection reset") == .rejected(.endpoint(.forbidden)))
     }
 
     @Test func fatalExitIsRejected() {

@@ -656,6 +656,7 @@ private struct UpdatesSection: View {
                     Text(mode.title).tag(mode)
                 }
             }
+            .disabled(updates.locksModePicker)
             .help(updates.mode.explanation)
             HStack(spacing: 8) {
                 if updates.isInProgress { ProgressView().controlSize(.small) }

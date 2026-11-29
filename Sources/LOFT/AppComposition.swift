@@ -110,7 +110,10 @@ protocol UpdateChecking: Sendable {
 extension GitHubUpdateChecker: UpdateChecking {}
 
 protocol UpdateInstalling: Sendable {
-    func stageUpdate(manifest: UpdateManifest) async throws(UpdateFailure) -> StagedUpdate
+    func stageUpdate(
+        manifest: UpdateManifest,
+        progress: @escaping @Sendable (StagingProgress) async -> Void
+    ) async throws(UpdateFailure) -> StagedUpdate
     func installStagedUpdate(_ staged: StagedUpdate, prepareSafeDisconnect: @Sendable () async -> [ProfileID]) async throws(UpdateFailure)
     func discard(_ staged: StagedUpdate)
 }
@@ -142,7 +145,7 @@ struct UpdateServices: Sendable {
             installer: AppBundleUpdater(),
             canInstallInPlace: AppBundleUpdater.canInstallInPlace(at: Bundle.main.bundleURL),
             openURL: { NSWorkspace.shared.open($0) },
-            relaunch: { NSApp.terminate(nil) }
+            relaunch: { LOFTAppDelegate.quitForUpdateRelaunch() }
         )
     }
 }

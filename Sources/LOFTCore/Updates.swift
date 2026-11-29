@@ -141,12 +141,32 @@ public enum UpdateCheckResult: Sendable, Equatable {
     case failed(UpdateFailure)
 }
 
+/// How much of a release archive has arrived. `expectedBytes` is nil when the server sends no length.
+public struct DownloadProgress: Sendable, Equatable {
+    public static let starting = DownloadProgress(receivedBytes: 0, expectedBytes: nil)
+
+    public var receivedBytes: Int64
+    public var expectedBytes: Int64?
+
+    public init(receivedBytes: Int64, expectedBytes: Int64?) {
+        self.receivedBytes = receivedBytes
+        self.expectedBytes = expectedBytes.flatMap { $0 > 0 ? $0 : nil }
+    }
+}
+
+/// The steps of staging a release that are worth showing while they run.
+public enum StagingProgress: Sendable, Equatable {
+    case downloading(DownloadProgress)
+    case verifying
+}
+
 public enum UpdateStage: Sendable, Equatable {
     case idle
     case checking
     case upToDate
     case available(UpdateManifest)
-    case downloading(UpdateManifest)
+    case downloading(UpdateManifest, DownloadProgress)
+    case verifying(UpdateManifest)
     case readyToInstall(UpdateManifest, stagedPath: URL)
     case waitingForIdle(UpdateManifest)
     case installing(UpdateManifest)

@@ -30,6 +30,8 @@ final class LOFTViewModel: UpdateDiskGate {
     @ObservationIgnored private var snapshotObservations: [ProfileID: Task<Void, Never>] = [:]
     @ObservationIgnored private var sleepWakeObservation: Task<Void, Never>?
     @ObservationIgnored private var hasLaunched = false
+    /// The launch pass that re-seals keychain items and then starts the disks.
+    @ObservationIgnored private(set) var launchSeal: Task<Void, Never>?
     @ObservationIgnored private var recoveredConfigs: Set<ProfileID> = []
 
     init(composition: AppComposition, defaults: UserDefaults = .standard) {
@@ -114,16 +116,25 @@ final class LOFTViewModel: UpdateDiskGate {
 
     // MARK: - Lifecycle
 
-    /// Starts every stored disk, or waits for first-time setup when there is none.
+    /// Re-seals keychain items left by an earlier build in one pass, then starts every stored disk,
+    /// or waits for first-time setup when there is none.
     func launch() {
         guard !hasLaunched else { return }
         hasLaunched = true
         reloadAccounts()
         observeSleepAndWake()
-        for profile in composition.storedProfiles() {
-            let session = replaceSession(with: profile)
-            let autoConnect = autoConnect(for: profile.id)
-            Task { await session.machine.start(autoConnect: autoConnect) }
+        let profiles = composition.storedProfiles()
+        let starts = profiles.map { profile in (session: replaceSession(with: profile), autoConnect: autoConnect(for: profile.id)) }
+        let credentials = composition.credentials
+        let accountIDs = accounts.map(\.id)
+        let profileIDs = profiles.map(\.id)
+        launchSeal = Task {
+            await Task.detached(priority: .userInitiated) {
+                _ = credentials.resealAllIfNeeded(accounts: accountIDs, profiles: profileIDs)
+            }.value
+            for start in starts {
+                Task { await start.session.machine.start(autoConnect: start.autoConnect) }
+            }
         }
         updates.start()
     }
